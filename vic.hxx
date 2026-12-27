@@ -1,0 +1,555 @@
+#pragma once
+#include <array>
+#include <algorithm>
+#include <cstdint>
+#include "mos6502.hxx"
+
+extern const uint8_t *characterROM;
+
+namespace vic {
+// PAL raster position in elapsed system clocks, including CPU stalls.
+constexpr unsigned lineCycles=63, frameCycles=312*lineCycles;
+inline unsigned phase=0;
+inline bool mos8565=false,mos6569r1=false;
+
+// CIA1 PB4 shares the active-low light pen input with joystick 1 fire.
+// Timing follows VICE viciisc/vicii-lightpen.c and vicii-cycle.c.
+struct LightPen {
+    bool low=false,pulse=false,latched=false;
+    int aim=-1;
+    unsigned aimX=0;
+    void pin(bool levelLow) {
+        if (levelLow && !low) pulse=true;
+        low=levelLow;
+    }
+    void clock(unsigned row,unsigned dot) {
+        bool held=!row && !dot && low;
+        if (!row && !dot) latched=false;
+        bool hit=aim==int(row*lineCycles+dot);
+        if (hit) aim=-1;
+        bool edge=pulse;
+        pulse=false;
+        if (latched || !(edge || held || hit)) return;
+        latched=true;
+        if (row==311 && dot) return;
+        unsigned x=((404+8*dot)%504)/2+(mos8565 ? 1 : 2);
+        memory[0xd013]=held ? 0xd1 : hit ? aimX : x;
+        memory[0xd014]=uint8_t(row);
+        if (!mos6569r1 || held) memory[0xd019]|=8;
+    }
+};
+inline LightPen pen;
+inline bool irqPending() { return memory[0xd019]&memory[0xd01a]&9; }
+inline unsigned untilSample() {
+    constexpr unsigned sample=251*lineCycles;
+    return phase<sample ? sample-phase : frameCycles-phase+sample;
+}
+inline unsigned line(unsigned cycles) { return ((phase+cycles)%frameCycles)/lineCycles; }
+
+// DEN need only be high for one cycle on raster $30 to arm this frame.
+// YSCROLL is sampled again on each access, including after writes to $d011.
+inline bool displayLatched=false;
+inline const uint8_t *source(unsigned offset);
+inline int screenBase();
+
+struct SpriteDMA {
+    // MCBASE is the first byte of a row. MC increments after each
+    // access and wraps within the 64-byte block, even after a crunch.
+    uint8_t base[8]{},mc[8]{},pointer[8]{};
+    uint8_t active=0,display=0,repeat=0,crunch=0;
+    unsigned request=0,fetch=0;
+    struct Data {
+        uint8_t visible=0;
+        uint8_t bytes[8][3]{};
+    };
+    // The CPU can finish an instruction after crossing a raster boundary.
+    // Keep earlier data intact until the renderer catches up.
+    Data lines[4]{};
+    Data& lineData(unsigned row) { return lines[row%4]; }
+
+    void sample(unsigned row,unsigned dot) {
+        if (dot==54) request=fetch=0;
+        for (int i=0;i<8;++i) {
+            unsigned bit=1u<<i;
+            if (!(active&bit) && (memory[0xd015]&bit) &&
+                memory[0xd001+2*i]==uint8_t(row)) {
+                active|=bit;
+                base[i]=0;
+                repeat&=~bit;
+            }
+            if (!(active&bit)) continue;
+            request|=31u<<(2*i);
+            fetch|=3u<<(2*i+3);
+        }
+        if (dot==55) repeat=(repeat^active)&memory[0xd017];
+    }
+
+    void expansionWrite(uint8_t value,unsigned cycles) {
+        unsigned clock=(phase+cycles-1)%lineCycles+1;
+        uint8_t cleared=memory[0xd017]&~value;
+        if (clock==15) crunch|=repeat&cleared;
+        repeat&=value;
+        // A write in the second phase of cycle 56 sets the expansion
+        // bit in time for the flip-flop inversion on that clock.
+        if (clock==56) repeat|=active&value&~memory[0xd017];
+    }
+
+    void advanceRow() {
+        for (int i=0;i<8;++i) {
+            unsigned bit=1u<<i;
+            if (!(active&bit)) continue;
+            // PAL VIC-II rule 7a. Alternate bits use AND and OR when
+            // expansion is cancelled just before the MCBASE transfer.
+            if (crunch&bit)
+                base[i]=(0x2a&(base[i]&mc[i]))|(0x15&(base[i]|mc[i]));
+            else if (!(repeat&bit)) base[i]=mc[i];
+            if (base[i]==63) active&=~bit;
+        }
+        crunch=0;
+    }
+
+    // Sprite 0 starts on PAL cycle 58. The pairs for 3..7 wrap to
+    // cycles 1..10. Their data belongs to the same displayed line.
+    void access(unsigned row,unsigned dot,unsigned half) {
+        unsigned slot=dot>=57 ? dot-57 : dot+6;
+        unsigned i=slot/2;
+        auto& data=lineData(dot>=57 ? row+1 : row);
+        if (dot==57 && !half) {
+            display&=active;
+            for (int n=0;n<8;++n) {
+                mc[n]=base[n];
+                if ((active&(1<<n)) && memory[0xd001+2*n]==uint8_t(row))
+                    display|=1<<n;
+            }
+            data.visible=display;
+        }
+        unsigned part=2*(slot&1)+half;
+        if (!part) {
+            pointer[i]=*source(screenBase()+1016+i);
+            return;
+        }
+        if (!(active&(1<<i))) return;
+        data.bytes[i][part-1]=*source(64*pointer[i]+mc[i]);
+        mc[i]=(mc[i]+1)&63;
+    }
+};
+inline SpriteDMA dma;
+#ifdef TEST_SCROLL
+inline unsigned stalledClocks=0,spriteClocks=0;
+#endif
+
+// Bit zero of writes is the first clock of this instruction. A pending
+// write can complete during a BA warning but never while AEC is low.
+inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
+    unsigned pos=(phase+elapsed)%frameCycles;
+    unsigned row=pos/lineCycles, dot=pos%lineCycles;
+    unsigned delay=0;
+    while (count) {
+        if ((!row && !dot) || pen.pulse || pen.aim>=0) pen.clock(row,dot);
+        if (row==0) displayLatched=false;
+        if (row==48 && (memory[0xd011]&16)) displayLatched=true;
+        bool bad=displayLatched && row>=48 && row<=247 && !((row^memory[0xd011])&7);
+        // Most instructions are entirely inside an uncontended interval.
+        if (pen.aim<0 && dot>=10 && dot+count<=54 && (!bad || dot+count<=11)) {
+            if (dma.active && dot<=15 && dot+count>15) dma.advanceRow();
+            break;
+        }
+        if (dot==54 || dot==55) dma.sample(row,dot);
+        if (dot>=57 || dot<10) dma.access(row,dot,0);
+        if (dot==15 && dma.active) dma.advanceRow();
+        bool blocked=false;
+        if (dot>=54 || dot<10) {
+            unsigned slot=1u<<(dot>=54 ? dot-54 : dot+9);
+            blocked=(dma.request&slot) && (!(writes&1) || (dma.fetch&slot));
+#ifdef TEST_SCROLL
+            if (blocked) ++spriteClocks;
+#endif
+        } else if (bad && dot>=11 && (dot>=14 || !(writes&1))) {
+            // No CPU access can change YSCROLL before cycle 55.
+            if (dot<15 && dma.active) dma.advanceRow();
+            if (pen.aim>=0 && pen.aim/63==int(row) && pen.aim%63<54)
+                pen.clock(row,pen.aim%63);
+            delay+=54-dot;
+            dot=54;
+            continue;
+        }
+        if (dot>=57 || dot<10) dma.access(row,dot,1);
+        if (blocked) ++delay;
+        else {
+            writes>>=1;
+            --count;
+        }
+        if (++dot==lineCycles) {
+            dot=0;
+            row=(row+1)%312;
+        }
+    }
+#ifdef TEST_SCROLL
+    stalledClocks+=delay;
+#endif
+    return delay;
+}
+
+// CIA2 PA0/PA1 select a 16K bank (active low, input pins pulled high).
+// VIC addresses below are bank-relative, including sprite pointers.
+inline unsigned bank() { return (~memory[0xdd00] & memory[0xdd02] & 3)<<14; }
+inline std::array<uint8_t,65536> hiddenRAM{};
+inline const uint8_t *source(unsigned offset) {
+    unsigned addr=bank()+offset;
+    if ((addr&0x7000)==0x1000) return characterROM+(addr&4095);
+    if ((addr>=0xa000 && addr<0xc000) || addr>=0xd000) return hiddenRAM.data()+addr;
+    return memory+addr;
+}
+inline int screenBase() { return (memory[0xd018]>>4)*1024; }
+inline const uint8_t *font() { return source((memory[0xd018]&14)*1024); }
+
+// Low nibble is the palette index. Bit 4 marks foreground for sprite
+// priority and collision, bit 5 marks the closed border.
+constexpr int foreground=16, border=32;
+struct Cell {
+    uint8_t code,ink;
+};
+inline Cell matrixCell(int cell) {
+    return {source(screenBase())[cell],uint8_t(memory[0xd800+cell]&15)};
+}
+inline uint8_t graphicByte(Cell c,int cell,int row) {
+    if (memory[0xd011]&32)
+        return *source((memory[0xd018]&8)*1024+8*cell+row);
+    return font()[8*c.code+row];
+}
+inline int decode(Cell c,int bits,int bit) {
+    auto v=memory+0xd000;
+    bool bitmap=v[0x11]&32, multi=v[0x16]&16;
+    if (multi && (bitmap || (c.ink&8))) {
+        int pair=(bits>>(6-(bit&6)))&3;
+        if (!bitmap) {
+            int color=pair==3 ? c.ink&7 : v[0x21+pair]&15;
+            return color|(pair>=2 ? foreground : 0);
+        }
+        switch (pair) {
+        case 0: return v[0x21]&15;
+        case 1: return c.code>>4;
+        case 2: return foreground|(c.code&15);
+        default: return foreground|c.ink;
+        }
+    }
+    bool on=bits&(128>>bit);
+    if (bitmap) return on ? foreground|(c.code>>4) : c.code&15;
+    return on ? c.ink|foreground : v[0x21]&15;
+}
+
+// Live RAM view while the BASIC editor is stopped at READY.
+inline int background(int x,int y,int cursor=-1) {
+    auto v=memory+0xd000;
+    int h=v[0x16], vertical=v[0x11];
+    if (!(vertical&16) || (!(h&8) && (x<7 || x>=311)) ||
+        (!(vertical&8) && (y<4 || y>=196))) return border|(v[0x20]&15);
+    x-=h&7;
+    y+=3-(vertical&7);
+    if (x<0 || y<0 || y>=200) return v[0x21]&15;
+    int cell=y/8*40+x/8;
+    auto c=matrixCell(cell);
+    int bits=graphicByte(c,cell,y%8);
+    if (!(vertical&32) && bank()+screenBase()+cell==cursor) {
+        bits^=255;
+        c.ink=memory[0x286]&15;
+    }
+    return decode(c,bits,x&7);
+}
+
+// Both the display and collision latches use the same opaque sprite dots.
+// Visit sprite 0 first so it wins priority over higher-numbered sprites.
+// Static snapshot for paused BASIC and non-raster collision sampling.
+template<class Plot> void sprites(Plot plot) {
+    auto reg=memory+0xd000;
+    uint8_t enabled=reg[0x15];
+    for (int i=0;i<8;++i) {
+        int mask=1<<i;
+        if (!(enabled&mask)) continue;
+        int left=reg[2*i]+((reg[0x10]&mask)?256:0)-24;
+        int top=reg[2*i+1]-50;
+        int sx=(reg[0x1d]&mask)?2:1,sy=(reg[0x17]&mask)?2:1;
+        auto data=source(*source(screenBase()+1016+i)*64);
+        bool multi=reg[0x1c]&mask;
+        // In multicolor mode a pair occupies two dots before X expansion.
+        // 00 is transparent. 01 and 11 use the shared VIC colors.
+        const uint8_t colors[]={0,reg[0x25],reg[0x27+i],reg[0x26]};
+        for (int row=0;row<21*sy;++row) {
+            int y=top+row;
+            if (y<0 || y>=200) continue;
+            for (int col=0;col<24*sx;++col) {
+                int x=left+col;
+                if (x<0 || x>=320) continue;
+                int bit=col/sx;
+                uint8_t b=data[3*(row/sy)+bit/8];
+                int index=multi ? (b>>(6-(bit&6)))&3 : ((b&(128>>(bit%8))) ? 2 : 0);
+                if (!index) continue;
+                bool fg=background(x,y)&foreground;
+                plot(x,y,i,fg,colors[index]&15);
+            }
+        }
+    }
+}
+
+// The monitor captures lines even when a program polls $d012 with IRQs
+// disabled. Keep the last finished image separate from the one being drawn.
+constexpr int width=384,height=272,left=32,top=36,firstLine=51-top;
+using Layer=std::array<uint8_t,width*height>;
+using Picture=std::array<uint8_t,width*height>;
+inline Layer layers[2]{};
+inline Picture pictures[2]{};
+inline unsigned drawing=0,nextLine=0;
+inline int column=0;
+inline bool capture=false;
+inline unsigned long long frames=0;
+inline bool rasterEnabled() { return memory[0xd01a]&1; }
+inline const Layer& completed() { return layers[drawing^1]; }
+inline const Picture& picture() { return pictures[drawing^1]; }
+
+// PAL 6569 border comparators and graphics sequencer. See sections
+// 3.6, 3.7 and 3.9 of https://www.cebix.net/VIC-Article.txt .
+struct Pipeline {
+    struct Shift {
+        uint32_t bits=0;
+        int remaining=0,index=0;
+        bool armed=false,held=false,second=false;
+    } shift[8];
+    int spriteTime=0;
+    bool vertical=true,closed=true;
+    bool display=false,started=false,bad=false;
+    int base=0,row=0;
+    Cell cells[40]{};
+    uint8_t graphics[40]{};
+    int fetched=0,latched=0,current=-1,bit=8;
+
+    void verticalCompare(unsigned line) {
+        bool tall=memory[0xd011]&8;
+        if (line==(tall ? 251u : 247u)) vertical=true;
+        if (line==(tall ? 51u : 55u) && (memory[0xd011]&16)) vertical=false;
+    }
+    void finish(unsigned line) {
+        verticalCompare(line); // second sample at cycle 63
+        if (!line) base=0;
+        if (display && ++row==8) {
+            base=(base+40)&1023;
+            display=false;
+        }
+        fetched=latched=0;
+        current=-1;
+        bit=8;
+        started=bad=false;
+    }
+    void fetch(unsigned line,int end) {
+        // Sample the row counter reset at clock 14. A change to YSCROLL
+        // later in the line cannot retarget bytes already in the pipeline.
+        if (!started && end>left-28) {
+            started=true;
+            bad=displayLatched && line>=48 && line<=247 && !((line^memory[0xd011])&7);
+            if (bad) {
+                row=0;
+                display=true;
+            }
+        }
+        // Cycle 15 starts a bad-line matrix/color fetch. The following
+        // clock fetches the first graphics byte, 12 dots before output.
+        if (bad)
+            while (latched<40 && left+8*latched-20<end) {
+                cells[latched]=matrixCell((base+latched)&1023);
+                ++latched;
+            }
+        while (fetched<40 && left+8*fetched-12<end) {
+            graphics[fetched]=display ? graphicByte(cells[fetched],(base+fetched)&1023,row)
+                                      : *source((memory[0xd011]&64) ? 0x39ff : 0x3fff);
+            ++fetched;
+        }
+    }
+    int pixel(unsigned line,int x) {
+        int h=memory[0xd016];
+        // Equality matters. A timed mode change can miss both comparisons.
+        if (x==((h&8) ? 320 : 311)) closed=true;
+        if (x==((h&8) ? 0 : 7)) {
+            verticalCompare(line);
+            if (!vertical) closed=false;
+        }
+        if (x>=0 && x<320 && (x&7)==(h&7)) {
+            current=x/8;
+            bit=0;
+        }
+        int color=memory[0xd021]&15;
+        if (!vertical && bit<8 && current>=0 && current<fetched)
+            color=decode(display ? cells[current] : Cell{},graphics[current],bit);
+        if (bit<8) ++bit;
+        return closed ? border|(memory[0xd020]&15) : color;
+    }
+};
+inline Pipeline pipe;
+
+// PAL X starts at 404. The captured area starts at X=496.
+constexpr int viewport=504-404+24-left;
+inline void paint(unsigned line,int limit) {
+    int first=pipe.spriteTime;
+    if (limit<=first) return;
+    pipe.spriteTime=limit;
+    bool visible=line>=firstLine && line<firstLine+height;
+    int pos=visible ? width*(line-firstLine) : 0;
+    auto out=pictures[drawing].data()+pos;
+    auto dst=layers[drawing].data()+pos;
+    int end=std::clamp(limit-viewport,0,width);
+    if (visible && end>column) {
+        pipe.fetch(line,end);
+        for (int x=column;x<end;++x) out[x]=pipe.pixel(line,x-left);
+        std::fill(dst+column,dst+end,0);
+        column=end;
+    }
+    // Replay DMA in beam order. The CPU may already have fetched the
+    // next line, but each byte enters the shifter on its own half-clock.
+    auto reg=memory+0xd000;
+    uint8_t occupied[width]{};
+    for (int i=0;i<8;++i) {
+        int mask=1<<i;
+        auto& sh=pipe.shift[i];
+        auto& data=dma.lineData(i<3 ? line+1 : line);
+        bool next=dma.lineData(line+1).visible&mask;
+        if (!next && !sh.armed && !sh.remaining) continue;
+        int raw=reg[2*i]+((reg[0x10]&mask)?256:0);
+        int target=raw>=504 ? -1 : raw<404 ? raw+100 : raw-404;
+        int pointerTime=(57*8+16*i)%504;
+        int t=first;
+        while (t<limit) {
+            // PAL dot offsets follow VICE viciisc/vicii-draw-cycle.c.
+            // Hold the last pixel during DMA, stop the old stream, then
+            // transfer all three fetched bytes before reopening X compare.
+            int slot=t-pointerTime;
+            bool halted=slot>=3 && slot<15;
+            if (t==57*8+4) sh.armed=next;
+            if (slot==10) sh.remaining=0;
+            if (slot==12) {
+                auto bytes=data.bytes[i];
+                sh.bits=(data.visible&mask) ?
+                    (uint32_t(bytes[0])<<16)|(bytes[1]<<8)|bytes[2] : 0;
+            }
+            if (!halted && sh.armed && !sh.remaining && t==target) {
+                sh.armed=sh.held=sh.second=false;
+                sh.remaining=24;
+            }
+            if (!sh.remaining) {
+                int event=limit;
+                if (sh.armed && target>t) event=std::min(event,target);
+                if (t<460) event=std::min(event,460);
+                if (slot<12) event=std::min(event,pointerTime+12);
+                t=event;
+                continue;
+            }
+            if (!halted) {
+                if (!sh.held) {
+                    if (reg[0x1c]&mask) {
+                        if (!sh.second) sh.index=sh.bits>>22;
+                        sh.second=!sh.second;
+                    } else sh.index=(sh.bits&0x800000) ? 2 : 0;
+                }
+                if ((reg[0x1d]&mask) && !sh.held) sh.held=true;
+                else {
+                    sh.held=false;
+                    sh.bits=(sh.bits<<1)&0xffffff;
+                    --sh.remaining;
+                }
+            }
+            int index=sh.index;
+            int x=t++-viewport;
+            if (!visible || !index || x<0 || x>=width) continue;
+            bool fg=out[x]&foreground;
+            auto& other=occupied[x];
+            if (other) reg[0x1e]|=other|mask;
+            else if (!fg || !(reg[0x1b]&mask))
+                dst[x]=(reg[index==2 ? 0x27+i : index==1 ? 0x25 : 0x26]&15)+1;
+            other|=mask;
+            if (fg) reg[0x1f]|=mask;
+        }
+    }
+}
+
+inline void scanLine(unsigned line) {
+    if (capture || rasterEnabled()) {
+        paint(line,504);
+        pipe.finish(line);
+        if (line==firstLine+height-1) {
+            drawing^=1;
+            ++frames;
+        }
+    }
+    pipe.spriteTime=0;
+    column=0;
+    unsigned compare=memory[0xd012]+2*(memory[0xd011]&128);
+    // Masking the IRQ line does not stop the raster match latch. The
+    // KERNAL checks line 311 this way to select the PAL timer divisor.
+    if ((line+1)%312==compare) memory[0xd019]|=1;
+}
+
+// A store may cross a line during an instruction or a DMA stall.
+// Complete those lines before changing any visible state.
+inline void finishLines(unsigned elapsed) {
+    while (elapsed>=nextLine) {
+        scanLine(line(nextLine-1));
+        nextLine+=lineCycles;
+    }
+}
+inline void beforeAccess(unsigned elapsed,unsigned offset=0) {
+    if (!capture && !rasterEnabled()) return;
+    if (offset && elapsed) {
+        finishLines(elapsed-1);
+        paint(line(elapsed-1),((phase+elapsed-1)%lineCycles)*8+offset);
+        return;
+    }
+    finishLines(elapsed);
+    // PAL: 8 dots per clock, X starts at 404 and wraps at 504.
+    // Compare the current cycle before advancing to the next group
+    // of eight dots. A cycle-56 CSEL write precedes the X=344 edge.
+    int beam=(int((phase+elapsed)%lineCycles)-1)*8;
+    paint(line(elapsed),beam);
+}
+
+// Offsets are relative to the first dot of the CPU store cycle.
+inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
+    if (!capture && !rasterEnabled()) return;
+    if (address>=0xd020 && address<=0xd02e) {
+        // The first dot retains the previous color on a 6569. On an
+        // 8565 only pixels selecting the written register turn gray.
+        if (mos8565) {
+            if (elapsed) {
+                finishLines(elapsed-1);
+                paint(line(elapsed-1),((phase+elapsed-1)%lineCycles)*8);
+            }
+            auto old=memory[address];
+            memory[address]=15;
+            beforeAccess(elapsed,1);
+            memory[address]=old;
+        } else beforeAccess(elapsed,1);
+    } else if (address==0xd01c) {
+        beforeAccess(elapsed,mos8565 ? 6 : 7);
+        for (int i=0;i<8;++i) {
+            auto& sh=pipe.shift[i];
+            if ((value^memory[address])&(1<<i)) {
+                if (!mos8565) sh.second=true;
+                else if (sh.held) sh.second=!sh.second;
+            }
+        }
+    } else if (address==0xd01b || address==0xd01d) beforeAccess(elapsed,6);
+    else if (address==0xd010 || (address<0xd010 && !(address&1))) beforeAccess(elapsed,8);
+    else beforeAccess(elapsed,address<=0xd010 || address==0xd015 || address==0xd017 ? 4 : 0);
+}
+
+// Sample once per emulated frame just below the text area, independently
+// of host rendering. Both VIC collision registers latch until read.
+inline void advance(unsigned cycles) {
+    bool crossed=cycles>=untilSample();
+    phase=(phase+cycles)%frameCycles;
+    if (capture || rasterEnabled() || !crossed || !memory[0xd015]) return;
+    std::array<uint8_t,320*200> occupied{};
+    sprites([&](int x,int y,int i,bool fg,int){
+        auto& other=occupied[y*320+x];
+        if (other) memory[0xd01e]|=other|(1<<i);
+        other|=1<<i;
+        if (fg) memory[0xd01f]|=1<<i;
+    });
+}
+}

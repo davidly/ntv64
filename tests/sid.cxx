@@ -1,0 +1,69 @@
+#include "../sid.hxx"
+#include <cassert>
+#include <cstdio>
+
+static void advance(Mos6581& sid,int n) {
+    while (n--) sid.sample();
+}
+
+// Compare low and high pass response with the same pulse train, well
+// above and below its fundamental. Measure energy after filter settling.
+static double energy(int mode,int cutoff) {
+    Mos6581 sid;
+    sid.write(1,32);
+    sid.write(3,8);
+    sid.write(6,0xf0);
+    sid.write(4,0x41);
+    sid.write(22,cutoff);
+    sid.write(23,1);
+    sid.write(24,mode|15);
+    advance(sid,2400);
+    double sum=0;
+    for (int i=0;i<4800;++i) {
+        double sample=sid.sample();
+        sum+=sample*sample;
+    }
+    return sum;
+}
+
+int main() {
+    Mos6581 sid;
+    sid.write(20,0x80);
+    sid.write(18,0x11);
+    advance(sid,40);
+    assert(sid.envelope3()>0 && sid.envelope3()<128);
+    advance(sid,72);
+    assert(sid.envelope3()>=253);
+    advance(sid,300);
+    assert(sid.envelope3()==136);
+    sid.write(18,0x10);
+    advance(sid,1500);
+    assert(!sid.envelope3());
+
+    // Voice 2 reaches its MSB on clock 256. At that point voice 3
+    // should restart its saw, or invert its triangle under ring modulation.
+    Mos6581 sync,freeRun,ring,triangle;
+    for (auto chip:{&sync,&freeRun,&ring,&triangle}) {
+        chip->write(8,128);
+        chip->write(15,64);
+    }
+    sync.write(18,0x22);
+    freeRun.write(18,0x20);
+    ring.write(18,0x14);
+    triangle.write(18,0x10);
+    for (int i=1;i<=20;++i) {
+        for (auto chip:{&sync,&freeRun,&ring,&triangle}) chip->sample();
+        if (i<=12) {
+            assert(sync.oscillator3()==freeRun.oscillator3());
+            assert(ring.oscillator3()==triangle.oscillator3());
+        } else {
+            assert(sync.oscillator3()+64==freeRun.oscillator3());
+            assert(ring.oscillator3()+triangle.oscillator3()==255);
+        }
+    }
+    assert(energy(0,64)==0);
+    assert(energy(16,200)>10*energy(16,8));
+    assert(energy(64,8)>10*energy(64,200));
+    assert(energy(32,50)>energy(32,8));
+    puts("SID passed: ADSR, sync, ring modulation and filter routing");
+}

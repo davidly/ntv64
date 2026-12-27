@@ -1,0 +1,890 @@
+# ntv64
+
+A Commodore 64 BASIC V2 emulator for macOS, Linux and Windows. The console and SDL2
+monitor run the same MOS 6502 core and the C64 BASIC and KERNAL ROMs. The
+monitor supports 40 by 25 text, 320 by 200 high-resolution bitmaps and
+160 by 200 multicolor bitmaps. Both frontends run independently.
+
+The monitor opens inside a woodgrain color TV cabinet. Click BRIGHT or
+CONTRAST to increase the setting, Shift-click or right-click to decrease it,
+or scroll over the dial. POWER quits immediately and discards unsaved edits.
+F10 hides both the TV and keyboard for a screen-only view.
+
+### Click the C64 keyboard
+
+Click a key top to type, or point at a symbol on the front of a key and
+click it directly. For example, click the spade on A or the heart on S.
+The left graphic corresponds to Commodore (C=) and the right to Shift.
+The number keys have clickable color and reverse-video labels. Click the
+lower face of a function key for F2, F4, F6 or F8.
+
+Click Shift, C= or Ctrl before another key to apply that modifier once.
+Shift Lock stays on until clicked again. In games and F12 matrix mode,
+hold the mouse button to hold a switch. You can still use the physical
+keyboard. Losing focus releases all keys.
+
+## Before you build
+
+This source repository contains no Commodore firmware, game binaries,
+disk images or prebuilt emulators. Supply your own authorized copies of
+the four files listed in [roms/SHA256](roms/SHA256) under `roms/`.
+The build checks their hashes offline and embeds them in both local
+executables. Keep those executables and `roms.hxx` private unless you
+have permission to redistribute the firmware. See [Build and test](#build-and-test).
+
+The emulator source uses [CC0](LICENSE), following the ntvao core.
+The third-party games and firmware discussed below are outside that
+dedication. Upstream game notices in `games/` are retained for reference.
+Only obtain and use external files you have permission to use.
+The optional game tests and download scripts are separate from CI.
+
+## Run
+
+From the project root, start either frontend.
+
+```sh
+./ntv64
+./monitor/monitor
+```
+
+At READY. try these lines, pressing Return after each one.
+
+```basic
+10 FOR I=1 TO 10
+20 PRINT I;I*I
+30 NEXT I
+LIST
+RUN
+```
+
+In the monitor, try `POKE 53280,2` for a red border and `POKE 53281,0`
+for a black background. Reset to restore the original colors.
+
+Run a numbered ASCII BASIC listing by passing its path to either executable.
+The host types the listing into the ROM editor and enters RUN. Use fewer
+than 80 characters per line. Lowercase ASCII is folded to uppercase, including
+inside strings. The console also accepts a stream of direct commands.
+
+```sh
+./ntv64 hello.bas
+./monitor/monitor hello.bas
+printf 'PRINT 6*7\n' | ./ntv64
+```
+
+The console uses your terminal's line editing. Press Ctrl+C during a running
+program for RUN/STOP and Ctrl+D on an empty line to exit. GET receives
+terminal input after Return. Console output is plain text and skips graphics
+and most PETSCII controls. Use the monitor for full-screen editing.
+
+| Monitor key | Function |
+| --- | --- |
+| Arrows, Backspace, Insert | Move, delete, insert |
+| Home / Shift+Home | Home / clear screen |
+| Esc or Ctrl+C | RUN/STOP |
+| Ctrl+R or Command+R | Cold reset, discarding the program |
+| Ctrl+V or Command+V | Type clipboard text into the C64 |
+| F9 | Toggle keyboard joystick controls |
+| F10 | Toggle TV cabinet |
+| Command+Return on Mac or F11 | Toggle fullscreen |
+| F12 or Command+K | Toggle direct C64 keyboard scanning |
+
+## Mount a D64 disk
+
+Both frontends mount one D64 as device 8. Give a second
+argument to start a program by its disk name, or omit it to start at
+the BASIC prompt. The disk stays mounted across a reset.
+
+```sh
+./monitor/monitor games/games.d64 scroll
+./monitor/monitor games/games.d64 '*'
+./ntv64 games/games.d64
+```
+
+At the BASIC prompt, use these commands one at a time. Loading the
+directory replaces the BASIC program in memory.
+
+```basic
+LOAD "$",8
+LIST
+LOAD "SCROLL",8,1
+RUN
+```
+
+The locally built sample disk includes SCROLL, SNAKE, 2048, SHOOTER, SHOOTER15,
+ROCKET and BITMAP. For ROCKET, use `SYS 49152` instead of `RUN`
+after a manual `LOAD "ROCKET",8,1`. Direct launch handles this for you.
+Use the monitor for games. The CLI can also list the directory in a pipe.
+
+```sh
+printf 'LOAD "$",8\nLIST\n' | ./ntv64 games/games.d64
+```
+
+Names accept a drive prefix such as `0:`, `?` for one character and
+`*` for the rest. For example, `LOAD "$:SH*",8` selects a partial
+directory. `LOAD "NAME",8` relocates to the BASIC program area and
+`LOAD "NAME",8,1` uses the PRG header address. VERIFY compares the
+file with current RAM. BASIC can change loaded bytes when it relinks
+line pointers or uses string space, so VERIFY can report differences
+even on an unchanged disk.
+
+Standard 35-track images and 40/42-track extensions are accepted with
+or without appended error bytes. Error bytes are ignored. Free space
+uses the standard 35-track allocation map. The loader follows closed
+PRG files through the standard KERNAL LOAD vector.
+
+### Running a 1541 fast loader
+
+Set `NTV64_1541=1` to use the 1541 with a 35-track D64 on device 8. Both
+frontends can run a second 6502 with the 1541 DOS ROM. It exchanges IEC
+signals with CIA2 and reads GCR-encoded sectors through two 6522 VIAs.
+A named program still starts through the host shortcut. Its later
+disk requests go through the emulated drive, including code uploaded by
+a fast loader. To exercise the initial serial transfer too, omit the
+entry name and type `LOAD"*",8,1` and `RUN` at the BASIC prompt.
+
+```sh
+python3 games/get-extras.py
+NTV64_1541=1 ./monitor/monitor games/extras/raid.d64 '*'
+NTV64_1541=1 ./ntv64 games/games.d64
+```
+
+Raid on Fort Knox Deluxe uses Krill's loader in this mode. Press F at
+the title and steer with WASD. The same game uses a KERNAL fallback
+in the default mode.
+
+For [Mineshaft Gap](https://drmortalwombat.itch.io/mineshaft-gap), place
+the author's D64 at `games/extras/mineshaftgap.d64`. This optional
+download stays outside Git. Run the following command.
+
+```sh
+NTV64_1541=1 ./monitor/monitor games/extras/mineshaftgap.d64 '*'
+```
+
+Press F at the title to reach the bunker menu. Use W/S to select
+**Save to Disk** and F to confirm. Wait until saving finishes before
+closing the emulator. Start the same command again to restore your
+bunker from `games/extras/mineshaftgap.saves.d64`. The game checks
+for its DIGGER file when you leave the title screen.
+
+Six more optional D64s from Dr. Mortal Wombat run with the same command.
+Place each original disk in `games/extras/` using the filename below.
+`./tests/extras.sh` checks each available game on a temporary disk copy.
+
+| Game | Filename | Tested through |
+| --- | --- | --- |
+| [Terminal Walker](https://drmortalwombat.itch.io/terminal-walker) | `termwalker.d64` | Fastload and enter the first level |
+| [Soiled Iron](https://drmortalwombat.itch.io/soiled-iron) | `soilediron.d64` | Fastload and walk across the ramparts |
+| [Broken Altars](https://drmortalwombat.itch.io/broken-altars) | `brokenaltars.d64` | Select Start Campaign and reach the isometric map |
+| [Roguebot](https://drmortalwombat.itch.io/roguebot) | `roguebot.d64` | Enter the first room |
+| [Comchinko](https://drmortalwombat.itch.io/comchinko) | `comchinko.d64` | Launch a ball and score 12 |
+| [Trenchangle](https://drmortalwombat.itch.io/trenchangle) | `trenchangle.d64` | Write GEOTSTATE and reach The Race |
+
+To try Terminal Walker, run
+`NTV64_1541=1 ./monitor/monitor games/extras/termwalker.d64 '*'`.
+Press F at the title, wait for the story screen, then press F again.
+Use W/A/S/D to move.
+
+The drive uses instruction-level synchronization and byte-level disk
+rotation. A compatibility adjustment lets the stock drive ROM tolerate
+C64 interrupts during the IEC attention handshake and end-of-information
+timing. Uploaded drive code keeps its normal timing.
+
+The drive accepts standard sector writes. When the write gate closes,
+ntv64 decodes the GCR data, checks its checksum and publishes that sector
+to the save copy. A stale or failed host write switches the drive to
+write protection. A multi-sector save can be incomplete if interrupted.
+Formatting, custom track layouts, error tables and copy protection are
+unsupported. See the [1541 service manual](https://www.devili.iki.fi/Computers/Commodore/C1541/Service_Manual/Page_09.html)
+and [VICE drive memory mapping](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/drive/iec/memiec.c).
+
+### Saving progress in both modes
+
+On the first successful write to a standard 35-track disk, ntv64
+creates a complete writable copy beside it. For example, mounting
+`games/queensfootsteps.d64` and saving creates
+`games/queensfootsteps.saves.d64`. Launch the original path again to
+resume using that copy. The original image stays unchanged. Opening
+a `.saves.d64` directly updates that copy in place.
+
+With the emulator closed, back up the copy to keep a checkpoint.
+Move it aside to return to the original disk, including after replacing
+the original with a different version. The directory must be writable.
+A second emulator session with an older disk view cannot overwrite
+newer progress. Reopen the disk to see the newest version.
+
+The following details apply to the default host disk interface.
+Use `SAVE "NAME",8` in BASIC to create a PRG or `SAVE "@0:NAME",8`
+to replace it. PRG and SEQ streams support reading and writing through
+KERNAL file channels. A channel reads the entire file, including a
+PRG's load address. Each logical file has its own position. Output is
+committed on CLOSE. Extended images are read-only. CIA2 port A reads
+the idle IEC clock and data lines high and reflects the C64's own
+inverted output drivers. Open channel 15 to read drive status. For example,
+`OPEN 15,8,15,"S0:OLD SAVE"` removes one unlocked file from the save
+image. Read the result with `INPUT#15,E,E$,T,S` and use `CLOSE 15`.
+The scratch command accepts S or S0 and rejects wildcards. Other DOS
+commands, PRINT#15, full IEC signaling, REL files, fast loaders and
+custom drive code remain unsupported in the default mode.
+
+To build the optional sample disk, supply the PRGs described below in
+`games/` as `scroll.prg`, `snake64.prg`, `t2048.prg`, `space-shooter.prg`,
+`space-shooter-15.prg` and `rocketlnd.prg`. Build the intro with
+`./games/bitmap/build.sh` (ACME and Python 3), then run
+`./games/build-disk.sh` with cc1541 installed.
+Run `./tests/disk.sh` after building the CLI to check the disk reader,
+secondary loads and a complete monitor launch through BASIC.
+
+## Play The Queen’s Footsteps, Part 1
+
+This illustrated adventure by Davide Bucci was ported to StoryTllr64
+by Marco Giorgini. The [GPLv3 game and source](https://github.com/MGProduction/The-Queen-s-Footsteps/tree/03bcd10baa787b6e46145829b5493ac0b7342638)
+are available upstream. The download script checks the SHA-256 digest
+of the unmodified D64. The disk is kept outside Git.
+
+```sh
+./games/get-queen.sh
+./monitor/monitor games/queensfootsteps.d64 '*'
+```
+
+At the title press **F9** once to switch from joystick controls to
+text entry. Tap **Space** at each ellipsis to advance the introduction.
+At the hotel room prompt try **TAKE BROCHURE**, **SOUTH**, **SOUTH**,
+**NORTH**, **NORTH**, then **INVENTORY**. Press Return after each command.
+Type **SAVE** at the game prompt to save or replace your progress.
+To restore, launch the same disk, switch to text input, advance to
+the prompt, type **LOAD** and press **Y** when asked to confirm.
+
+Run `./tests/queen.sh` to exercise that sequence. It fetches the disk if
+missing. The engine loads ADVCARTRIDGE through KERNAL LOAD and opens
+individual room pictures as PRG streams. The test checks room titles,
+the retained inventory item and the logical file count after returning.
+It saves twice on a temporary disk and launches a second process to
+verify the latest room and inventory. Your own saves are untouched.
+
+## Try the keyboard matrix
+
+Run `./monitor/monitor keyboard.bas` and press **F12** or **Command+K**
+on a Mac. Hold keys to see the corresponding switches on the 8 by 8
+grid. Press **Escape** to end the demo and toggle direct input off again
+to type at the BASIC prompt. The window title indicates direct input.
+
+Use direct input for programs that scan CIA1. It temporarily takes over
+the joystick keys and suspends normal text entry. F12 returns to the
+previous mode. F9 changes joystick mode and exits direct input. The
+monitor clears held keys on a mode change, reset or loss of focus.
+
+Letters, digits, Return, Space, both Shift keys, comma, period, minus,
+semicolon and slash use their named keys. Other bindings follow this table.
+
+| Host key | C64 switch |
+| --- | --- |
+| Backspace or Delete / Insert | DEL / Shift+DEL |
+| Right / Down | Cursor right / down |
+| Left / Up | Shift+cursor right / down |
+| F1, F3, F5, F7 | Native function keys |
+| F2, F4, F6, F8 | Shift plus the preceding odd function key |
+| Escape / Home | RUN/STOP / HOME |
+| Alt or Option / Caps Lock | Commodore / Shift Lock |
+| Tab or Ctrl | CTRL (use Tab to avoid monitor shortcuts) |
+| Backtick / Page Up | Left arrow symbol / up arrow symbol |
+| Left bracket / right bracket | @ / * |
+| Backslash / apostrophe | £ / colon |
+| Equals / End | + / = |
+
+CIA1 ports A and B support scanning in both directions through the data
+direction registers. Multiple closed switches can produce phantom keys
+as on a physical matrix. Shift Lock shares left Shift. Clicking RESTORE
+triggers a separate non-maskable interrupt. The terminal version
+continues to use line input.
+
+Run `./tests/keyboard.sh` to exercise every matrix position through the
+emulated CPU and SDL event handler, then check the BASIC demo.
+| Ctrl+Q or Command+Q | Quit |
+
+## Play Snake
+
+Run `./monitor/monitor games/snake64.prg` in a graphical session. The snake
+starts moving right after a short introduction. Press **Return** to pause
+or resume, **Z** to turn left, and **/** to turn right relative to the
+snake. Eat the colored targets to grow. After a collision wait two seconds
+and press Space for a new round. Esc interrupts BASIC. Use the monitor
+for games because terminal output does not show direct screen RAM writes.
+
+The test program is David R. Van Wagner's
+[Snake for Commodore](https://github.com/davervw/c-snake/tree/1610eb5a053f4147376370e5461276e732005335),
+an unchanged C64 PRG distributed under the [MIT license](games/Snake-LICENSE.txt).
+Run `./tests/snake.sh` for an automated round, or set `SDL_VIDEODRIVER=dummy`
+to run it offscreen. The test sends events to the monitor input handler
+and checks the screen and color RAM for movement, pause, growth, collision
+and restart.
+
+Both frontends can load tokenized BASIC PRGs at $0801, including
+files that start with a zero at $0800 before the first BASIC line.
+They check the chain of BASIC line pointers, load the program after ROM
+initialization, set the BASIC variable pointers and enter RUN. Standalone PRGs that fit entirely in $C000–$CFFF are loaded at their
+header address and started with SYS at that address. The monitor enables
+keyboard joystick controls automatically for these programs and for BASIC PRGs that start
+with SYS and include a binary payload. F9 toggles
+them for other games or returns the keyboard to text entry.
+
+Some games start during `LOAD` by overwriting the KERNAL return
+address. The launcher accepts a program starting in page one if it
+covers $01F8–$01F9 and the saved address plus one points inside the
+loaded bytes. It feeds the selected PRG through the ROM's device 8
+load path. This works for standalone PRGs and named D64 entries.
+Other autostart mechanisms may still need a custom loader.
+
+## Additional game tests
+
+Run `./tests/extras.sh` to fetch and test all thirty games. The script
+downloads the original game files at pinned Git revisions,
+verifies their SHA-256 digests and caches them in `games/extras/`.
+The suite also runs Raid with the 1541 enabled and checks Mineshaft Gap
+when its optional D64 is present. The latter test saves a bunker to a
+temporary disk copy and checks its map in a new process. To fetch the thirty games separately, use `python3 games/get-extras.py`.
+
+The suite also checks these optional standalone games from
+[Dr. Mortal Wombat](https://drmortalwombat.itch.io/). Put the original PRGs
+in `games/extras/`. They run without the 1541 option. For example, run
+`./monitor/monitor games/extras/minotrace.prg` and use F and W/A/S/D.
+The tests send joystick input and check the VIC screen address, enabled
+sprites and rendered colors at the indicated scene.
+
+| Game | PRG | Scene |
+| --- | --- | --- |
+| [Ball and Chain](https://drmortalwombat.itch.io/ball-and-chain) | `ballnchain.prg` | Score table |
+| [Beltrunner](https://drmortalwombat.itch.io/beltrunner) | `beltrunner.prg` | Ship shop |
+| [Corescape](https://drmortalwombat.itch.io/corescape) | `corescape.prg` | Scrolling playfield |
+| [Gates of the Ancient](https://drmortalwombat.itch.io/gates-of-the-ancient) | `goftancient.prg` | Cockpit |
+| [Metal Mayhem](https://drmortalwombat.itch.io/metal-mayhem) | `metalmayhem.prg` | Split-screen arena |
+| [Minotrace](https://drmortalwombat.itch.io/minotrace) | `minotrace.prg` | Maze turn |
+| [Overload](https://drmortalwombat.itch.io/overload) | `overload.prg` | Reactor controls |
+| [Plekthora](https://drmortalwombat.itch.io/plekthora) | `plekthora.prg` | First wave |
+| [Portal Buster](https://drmortalwombat.itch.io/portal-buster) | `portalbuster.prg` | Ship and portals |
+| [Shallow Domains](https://drmortalwombat.itch.io/shallow-domains) | `shalldom.prg` | Hex map |
+
+Seven more optional PRGs use the same directory. Extract the PRG from
+each ZIP and rename files as shown. For keyboard prompts in Broken Crown
+and Light Cycle Duel Deluxe, press F12, then Space. Press F12 again to
+return to joystick controls. Kosmodrom starts with about nine seconds
+of black screen.
+
+| Game | PRG | Tested behavior |
+| --- | --- | --- |
+| [Broken Crown](https://barracudabits.itch.io/broken-crown) | `bcjoywadx.prg` | Move east on the overworld |
+| [Light Cycle Duel Deluxe 1.3](https://fuzzybad.itch.io/c64-light-cycle-duel-deluxe) | `lightcycle.prg` | Start a match and draw two colored trails |
+| [Kosmodrom Christmas Preview](https://b4sh3cl1ps3.itch.io/kosmodromzv) | `kosmodrom.prg` | Score six points and lose a life |
+| [Brick's Revenge](https://amazinglyawfulgames.itch.io/bricks-revenge) | `bricks.prg` | Move the paddle during play |
+| [The Konia Project](https://back2the8bit.itch.io/the-konia-project) | `konia.prg` | Start a phone minigame |
+| [Pogo Bot 1.2](https://lukkal-software.itch.io/pogobot) | `pogobot1.2.prg` | Bounce in Meadow with paired sprites |
+| [Space Firehawk](https://senkel64.itch.io/space-firehawk) | `sfirehawk64.prg` | Increase the score from 10 to 20 |
+
+Launch a game with `./monitor/monitor games/extras/mm.prg`, replacing
+`mm.prg` with another PRG below. The tests send SDL key events or
+type BASIC input and inspect each running game without changing its code.
+
+| Game | File | Controls and checks |
+| --- | --- | --- |
+| [MultiMan](https://github.com/reineckm/c64MultiMan) | mm.prg | Arrow keys move and jump. Checks the $0800 load, two aligned sprites and landing. |
+| [Ping Pong](https://github.com/domsim1/Ping-Pong-C64) | pong.prg | F serves, W/S move the paddle. Checks rendering and a bounce beyond X=255. |
+| [C64Wolf](https://github.com/nicolabrogelli/C64Wolf) | wolf.prg | WASD moves the wolf. Checks movement in four directions. |
+| [Ray's Pills](https://github.com/juliannemosca/rays-pills) | rays-pills.prg | Space starts and shoots. Checks a hit, score and remaining pills. |
+| [Hangman XL](https://github.com/jaydarkseed757/c64-hangman) | hangman-xl-packed.prg | Press F12 or Command+K to type letters in direct keyboard mode. Checks decompression under BASIC ROM, losing a round and restarting. |
+| [DEFUSE 64](https://github.com/JoshLeonard/defuse64) | defuse64.prg | F starts and confirms the briefing. Return selects a module and Backspace exits. Checks the countdown and screen at $C000. |
+| [Ghost Hour](https://github.com/borje/ghosthour) | ghosthour.prg | Press F on the title and story screens. A/D walk and W jumps. Checks movement and the candle sprite. |
+| [Dreadcastle](https://github.com/codeEbooks/Dreadcastle_C64) | dreadcastle-1.2.prg | F starts. W+F turns Oscar into a bat, W flaps and S+F changes him back. Checks both transformations and flight. |
+| [Cryptmorrow](https://github.com/codeEbooks/Cryptmorrow_C64) | cryptmorrow-1.0.1.prg | Press and release F to start. WASD moves and F attacks. Checks the strike direction and weapon retraction. |
+| [Parking Ticket](https://github.com/ruerob/parking_ticket_c64) | parking.prg | Tap F to advance through the instructions. Checks the switch to the parking grid and the first point. |
+| [Laser Invaders](https://github.com/TedDallas/laserinvaders) | laserinvaders.d64 | F starts, WASD steers. Checks a disk launch, scoring and a lost life. Use the disk entry below. |
+| [Hammurabi](https://github.com/ByronStout/Hammurabi64) | hammurabi.prg | Press a key to begin. Type numbers and press Return. Checks land, food and seed decisions through the year two report. |
+| [Tiny Bubbles](https://github.com/SPixs/TinyBubbles) | TinyBubbles.d64 | A/D aim and F shoots. Checks stack autostart, raster interrupts, SID noise and scoring. |
+| [Hearts ’n Bones](https://github.com/vandabbin/hearts-n-bones) | hearts.d64 | Command+K or F12 enables direct keys. Space continues and F1 starts play. Checks serial startup and tile reveal. |
+| [C64maze](https://github.com/DarwinNE/C64maze) | c64maze.prg | P opens the map. T/F/G/V navigate. Checks the bitmap map and corridor view. |
+| [C64 Circuits](https://github.com/sidchoudhuri/c64circuits) | c64circuits.prg | R reveals, X blocks a cell and Return checks the solution. |
+| [Tenlander](https://github.com/rosdec/lander64) | tenlander.prg | Toggle F9 for joystick input. W fires the engine. Checks fuel use and the return to BASIC after a crash. |
+| [Balloon Flight](https://github.com/stefanpn/balloonflight) | balloonflight.prg | Tap F to launch and gain altitude. Checks lift and game over. |
+| [Black Jack](https://github.com/carloBarazzetta/CARD_Games_C64) | blackjack.d64 | G starts play. Checks the multi-stage loader, player registration and bet confirmation. |
+| [Briscola](https://github.com/carloBarazzetta/CARD_Games_C64) | briscola.d64 | P starts play. Checks the English loader through the first deal. |
+| [The Uni Games](https://github.com/ricardoquesada/c64-the-uni-games) | unigames.d64 | Space continues from the splash screen. F selects. Checks both runners and all eight sprites. |
+| [Motron](https://github.com/mokrates/c64-tron) | motron.d64 | Enter two names, then F9 for joysticks and Space to start. Checks trails and scoring. |
+| [Ronino](https://github.com/simopa/RONINO) | ronino.prg | Use arrows and Space. Checks the first move and the computer's reply. |
+| [Gladsheim](https://github.com/troydtaylor/gladsheim) | gladsheim.d64 | F12 for direct keys, N for a new party, Return for defaults. V saves and L loads. Tests two saves and a restore on a temporary copy. |
+| [Raid on Fort Knox Deluxe](https://github.com/arekbr/Raid-on-fort-Knox-deluxe--C64-PAL-Release) | raid.d64 | F starts play. WASD steers. Checks BOOT's KERNAL fallback, maze and both border displays. |
+| [Panik Boom](https://github.com/FabrizioRadica/C64PanikBoom_RogueLike) | panik_boom.prg | F starts and shoots. WASD moves. Checks ammunition and a hit. |
+| [Snek64](https://github.com/jmarucha/snek64) | snek64.prg | F starts. WASD steers. Checks the switch from the sprite menu to the playfield and a wall collision. |
+| [Crow Boy demo](https://github.com/de-mux/c64-crowboy-demo) | crowboy.prg | F starts, A/D run and W jumps. Checks background scrolling, jumping and landing. |
+| [Back to Nature](https://github.com/gborp/back-to-nature-c64-remake) | nature.prg | Press a key and answer the prompts. Checks the transition from the demo to the selected skill level. |
+| [C-Rex Offline](https://github.com/wertstahl/C-Rex-Offline-C64) | rex.prg | Wait for the intro, then press F to start and W to jump. Checks a jump, collision and score. |
+
+Start a disk game with its entry name or quote the wildcard to select the first PRG.
+
+```sh
+./monitor/monitor games/extras/laserinvaders.d64 LASERINVADERS
+./monitor/monitor games/extras/TinyBubbles.d64 '*'
+./monitor/monitor games/extras/hearts.d64 '*'
+./monitor/monitor games/extras/gladsheim.d64 '*'
+./monitor/monitor games/extras/raid.d64 '*'
+```
+
+## Play Zwei hoch 11
+
+Run `./monitor/monitor games/t2048.prg`. Press F1 to start. On a Mac
+you may need to hold Fn or Globe while pressing a function key. Leave
+keyboard mode selected. Use W/A/S/D to shift up/left/down/right, U to
+undo, and K then Y to quit to BASIC. F5 on the title screen toggles
+sound. The game checks for a high-score file on device 8. The emulator
+reports the drive as absent, so scores do not persist between sessions.
+
+[Martin Grap's game](https://github.com/rmsk2/c64_2048/tree/69a45d444857333f6325651ceed976b6a4790f28)
+is [MIT licensed](games/T2048-LICENSE.txt). The PRG was assembled
+from that revision with `acme -l t2048.txt t2048.a` and renamed from
+`t2048` to `t2048.prg`. Two BASIC lines set the device number and
+execute SYS 2076. The game itself runs as 6502 machine code.
+
+Run `./tests/t2048.sh` to exercise the title effect, sound option, timer,
+moves, undo, game over, restart and exit. For an unattended run use
+`SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./tests/t2048.sh`.
+The test uses the symbol addresses from the pinned build and sends
+keyboard events through the monitor handler.
+
+## Try the bitmap intro
+
+Run `./monitor/monitor games/bitmap.prg`. Tap **Space** on the multicolor
+sunset to see the high-resolution wireframe landscape. Tap it again to
+load the scrolling shooter title and once more to start playing.
+
+The [intro](games/bitmap/intro.asm) displays the sunset in VIC bank 1
+using screen RAM, color RAM and the shared background color. It then
+switches to bank 2 and displays the landscape from RAM under BASIC ROM.
+It returns to bank 0 and jumps to the original shooter at $0810. The
+game code comes from [Jared Evans](games/Scroll-LICENSE.txt) and is
+identical to the payload of `games/scroll.prg`.
+
+To build the PRG from a local scroll.prg, install ACME and run
+`./games/bitmap/build.sh` with Python 3 available. Run `./tests/bitmap.sh`
+to verify both rendered pictures and the transition to gameplay.
+
+## Play the scrolling shooter
+
+Run `./monitor/monitor games/scroll.prg`. Press **Space** to start.
+Use **I** for up, **J** for left, **K** for down and **L** for right.
+Tap **Space** to shoot or hold it and release for a charged beam.
+The default joystick mode maps Space to joystick 1 fire and passes
+I/J/K/L through the matrix. Direct keyboard mode also works.
+
+The tested PRG was built from Jared Evans's
+[scroll.asm](https://github.com/jaredevans/c64-shmup/blob/bc6130711cffd17d169c917a5a09feac213ced6a/scroll.asm)
+with `acme -f cbm -o scroll.prg scroll.asm` under the
+[MIT license](games/Scroll-LICENSE.txt). This revision has sound effects
+and predates the bitmap splash screen and background music.
+
+Run `./tests/scroll.sh` to test character decoding and sprite collisions,
+then check that the score label stays fixed as the playfield moves through
+all eight horizontal offsets and switches screen buffers. The test also
+steers the ship in all four directions and fires.
+
+## Play Space Shooter with Bunkers
+
+Run `./monitor/monitor games/space-shooter.prg`. Press **F** to start
+and hold it to fire. Use **A** and **D** to steer left and right.
+
+The tested [Space Shooter with Bunkers](https://github.com/lvcabral/spaceshooter/tree/426a2d978dfa7a1d83ea27be83b6c07680ef5990)
+is the unchanged [MIT-licensed PRG](games/Space-Shooter-LICENSE.txt)
+from before the game added sprite multiplexing. It uses five multicolor
+sprites and three single-color sprites together. Its trailing padding
+loads into physical RAM under BASIC ROM.
+
+Run `./tests/shooter.sh` to check color decoding, expansion, transparency
+and collisions, then start the game, check the ship colors on screen,
+steer in both directions and score a hit.
+
+## Play the 15-sprite version
+
+Run `./monitor/monitor games/space-shooter-15.prg`. The controls are
+the same. This [later Space Shooter build](https://github.com/lvcabral/spaceshooter/tree/acd5da364ba985faee4046b1b83cb182860ede9a)
+uses Cadaver's sprite multiplexer to display 14 aliens and a player ship
+with eight hardware sprites. The [same MIT license](games/Space-Shooter-LICENSE.txt)
+applies. The second run in `./tests/shooter.sh` checks for four rows of
+aliens and the ship in one frame, then waits for a scoring hit.
+
+## Play Rocket Lander
+
+Run `./monitor/monitor games/rocketlnd.prg`. This two-player game uses
+both joystick ports. On one keyboard, hold **W and Up Arrow together**
+to start. The two ships overlap for a few seconds before takeoff.
+
+| Action | Pilot 1 (green, port 2) | Pilot 2 (blue, port 1) |
+| --- | --- | --- |
+| Start another round | W | Up Arrow |
+| Start with scores reset | S | Down Arrow |
+| Thrust | F | Space |
+| Steer while thrusting | A / D | Left / Right Arrow |
+
+To try a landing solo, start both ships, wait for movement, then hold F
+and Space together for about one second. Let go and drift into the right
+wall to stop horizontal movement over the one-point pad. Once both ships
+land, the instructions reappear. Use Ctrl+R or Command+R for a cold reset.
+
+[William J Koontz's Rocket Lander](https://github.com/wjkoontz/rocket-lander-c64/tree/3946939e1899b0888a7c0efa940f626a434dfbed)
+is the unchanged upstream PRG ([MIT license](games/Rocket-Lander-LICENSE.txt)).
+It starts at $C000 without a BASIC launcher. Run `./tests/rocket.sh` for
+an automated round. It sends key events to the monitor and checks both
+ships, steering, thrust, the SID gate, fuel consumption, landing, scores
+and restart. For offscreen testing, set `SDL_VIDEODRIVER=dummy` and
+`SDL_AUDIODRIVER=dummy`.
+
+## SID sound
+
+Run `./monitor/monitor sound.bas` or `./ntv64 sound.bas`. The example cycles
+through triangle, sawtooth, pulse and noise using all three voices.
+At READY. type RUN to repeat it. Try a sustained tone in direct mode:
+
+```basic
+S=54272:POKE S+24,8:POKE S,69:POKE S+1,29
+POKE S+5,35:POKE S+6,166:POKE S+4,17
+```
+
+Enter `POKE S+4,16` to release the note or `POKE 54296,0` to silence all
+voices. As on hardware, returning to READY. does not close a voice's gate.
+
+Both frontends use SDL2 for 48 kHz mono playback. The first nonzero SID
+write opens the default audio device. A missing device produces a warning
+and BASIC continues silently. Set `NTV64_MUTE=1` to skip opening the device.
+In Ubuntu under WSLg, leave the WSLg PulseAudio connection enabled. A Lima
+VM with only X11 forwarding needs separate audio routing for audible sound.
+
+The [SID register map](https://www.c64-wiki.com/wiki/SID) starts at $D400.
+The model uses a PAL clock of 985248 Hz, three oscillators, pulse width,
+noise, gate and ADSR, oscillator sync, ring modulation, a multimode resonant
+filter and master volume. OSC3 and ENV3 update once per CPU slice. The
+filter, combined waveforms and timing approximate a 6581. Analog chip
+variation and volume-register sample playback are outside this model.
+
+## Build and test
+
+Use a C++17 compiler, Python 3, curl, pkg-config and SDL2 for both builds. On macOS use the Xcode command line tools and
+`brew install pkg-config sdl2`. On Ubuntu use
+`sudo apt install build-essential python3 curl pkg-config libsdl2-dev`.
+
+```sh
+./m.sh
+./smoke.sh
+./tests/timers.sh
+./monitor/m.sh
+./monitor/monitor --smoke
+python3 test-sound.py
+```
+
+The sound test uses SDL's disk driver on macOS and Linux to check the
+recorded pitch, noise and release from both programs without speakers.
+SDL prints a diagnostic when it selects the disk driver.
+
+On Windows, open an x64 Visual Studio 2022 developer prompt with
+Python 3 on PATH. From the repository root run the following commands.
+The first two install the checksum-verified [SDL2 VC development archive](https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10)
+under your local application data directory and select it for this session.
+Skip them if `SDL2_DIR` already points to the extracted directory.
+
+```bat
+powershell -NoProfile -File setup-sdl.ps1
+set "SDL2_DIR=%LOCALAPPDATA%\ntv64\SDL2-2.32.10"
+m.bat
+smoke.bat
+monitor\monitor.exe sound.bas
+```
+
+Use the Ubuntu instructions in WSLg. Test keyboard focus, sound,
+fullscreen entry and exit with F11, and F12 keyboard input interactively.
+Headless tests cannot check the physical display or speakers.
+
+For headless Linux run `xvfb-run -a ./monitor/monitor --smoke` with Xvfb and
+xauth installed. The monitor test injects text and an edit into the input
+handler and checks screen RAM and the rendered border. It does not test
+physical keyboard focus.
+
+## Regression suite
+
+On all three platforms, `python tests/ci.py` (use `python3` on Unix)
+checks compilation of both frontends and runs CPU, CIA, SID, VIC and
+drive timing tests. CI creates temporary zero-filled firmware placeholders
+in an isolated source copy. It cannot boot BASIC or test actual ROM behavior.
+No binaries are published.
+
+With local firmware on macOS or Linux, run `./tests/regress.sh`.
+This rebuilds both programs, generates the raster demos from Python
+and uses SDL dummy drivers. It checks BASIC, monitor input, PAL timing,
+CIA timers, banking, keyboard input, SID synthesis and captured audio.
+
+With the optional local sample disk and PRGs above, run
+`NTV64_GAMES=1 ./tests/regress.sh` to add disk saves, bitmap modes,
+scrolling and gameplay. This opts into downloading the thirty additional
+games and The Queen’s Footsteps if missing. Allow several minutes.
+
+To include all CPU vectors, pass a cache directory as the only argument.
+The first run downloads about 1.1 GiB. Subsequent runs reuse the files.
+
+```sh
+./tests/regress.sh "$HOME/.cache/ntv64/6502-2f6980a"
+```
+
+## CPU memory banking
+
+The 6510 data direction register ($0000) and port ($0001) select all
+eight standard memory maps without a cartridge. The low three bits
+control LORAM, HIRAM and CHAREN. Input pins on these lines read high.
+
+| Low bits | $A000–$BFFF | $D000–$DFFF | $E000–$FFFF |
+| --- | --- | --- | --- |
+| 000 or 100 | RAM | RAM | RAM |
+| 001 | RAM | Character ROM | RAM |
+| 010 | RAM | Character ROM | KERNAL |
+| 011 | BASIC | Character ROM | KERNAL |
+| 101 | RAM | I/O | RAM |
+| 110 | RAM | I/O | KERNAL |
+| 111 | BASIC | I/O | KERNAL |
+
+Writes to a visible ROM go to the underlying RAM. Writes to visible I/O
+go to the devices. A BASIC PRG beginning with SYS can include a binary
+payload through $FFFF. The loader writes it to physical RAM without
+triggering hardware registers. Restore the normal map before returning
+to BASIC. With the KERNAL hidden, programs must supply their own interrupt
+vectors or keep interrupts disabled.
+
+Run `python3 tests/banking.py` after building the CLI to exercise the
+memory maps, writes beneath ROM, execution across a bank boundary,
+BRK and raster interrupt vectors, and return to BASIC.
+
+## CIA timers and the BASIC clock
+
+Both 6526 chips have 16-bit timers A and B. Programs can read a live
+counter, set its reload latch, force a load, start or stop it, and select
+one-shot or continuous operation. Timer B can count Timer A underflows.
+The timers support pulse and toggle output on PB6 and PB7. Reading the
+interrupt control register acknowledges the pending sources. CIA1 drives
+IRQ and CIA2 drives edge-triggered NMI.
+
+The KERNAL detects PAL at startup and programs CIA1 Timer A to update
+the BASIC jiffy clock. TI measures emulated time. For elapsed host time
+when benchmarking an unthrottled program, use a command such as
+`time ./ntv64 sieve.bas`. The CPU and timers pause together while the
+host waits for input at READY.
+
+Run `./tests/timers.sh` after building the CLI. It tests the counters
+directly and runs a generated machine-code PRG that installs interrupt
+handlers in RAM, checks timer readback, chains B to A and verifies that
+CIA2 can interrupt with ordinary IRQs disabled.
+
+CIA timing is approximate at instruction boundaries. External CNT pulses
+and CIA pipeline delays are not modeled. The time-of-day clock is
+separate and still uses host time.
+
+## PAL display timing
+
+The [VIC-II timing reference](https://www.cebix.net/VIC-Article.txt)
+describes how the display takes the bus on bad lines. The emulator latches
+display enable on line $30. On lines $30 through $F7 matching the low
+three bits of $D011, the CPU pauses on its first read from cycle 12
+through 54. Writes can finish during the three warning cycles before
+the 40 display fetches. The raster and CIA timers continue advancing.
+A stream of NOPs loses 1,075 CPU clocks per frame at a fixed scroll
+setting with the display enabled.
+
+Run `./tests/raster.sh` to check the eight scroll offsets, display enable
+latch, read and write timing, CIA readback and two raster interrupts that
+split the image into three color bands. The scrolling shooter test checks
+that bus stalls actually occur during play while the score stays fixed.
+
+Sprite DMA checks the enable bits and Y positions on PAL cycles 55 and
+56. Each active sprite claims two CPU clocks for its data, starting at
+cycle 58 for sprite 0 and wrapping into the next line for sprites 3–7.
+The three warning clocks can overlap earlier fetches. A stream of reads
+loses five clocks for one sprite or 19 clocks for all eight on a line.
+Vertical expansion repeats rows for 42 fetch lines instead of 21.
+The raster test covers each slot, overlapping requests, late enables and
+bad lines. The scrolling game reports sprite stalls separately.
+
+### Sprite crunch and data fetches
+
+Run `./monitor/monitor games/crunch.prg` to compare three copies of
+one 64-byte sprite. The cyan saucer is 21 lines tall. The green sprite
+uses vertical expansion for 42 lines. The yellow sprite starts expanded,
+then the program clears its expansion bit in $D017 on cycle 15 of line
+112. This changes the starting byte of its next row from 0 to 1. The
+six-bit counter wraps before reaching the normal stopping value, so
+the result spans 43 lines. Reset with Command+R or Ctrl+R. Run
+`python3 games/crunch.py` to rebuild the demo.
+
+Each PAL sprite slot uses four successive half-clocks to fetch the pointer
+and three data bytes. The running monitor loads the three bytes together
+into a 24-bit shift register. Counting from dot 0 of the pointer clock,
+the sprite holds its last pixel at dot 3, stops at dot 10 and reloads
+at dot 12. X matches resume at dot 15. Drawing and collision detection use the
+same stream of dots. An X write before the match can move the sprite
+or miss the beam. Once output starts, changing X cannot move or replay
+that row. The PAL X counter wraps from 503 to 0, so values 504 through
+511 never match. Paused BASIC still uses a snapshot of sprite RAM.
+The [VIC-II reference](https://www.cebix.net/VIC-Article.txt) describes
+the special cycle-15 counter update in rule 7a of the sprite timing section.
+
+`./tests/raster.sh` checks writes on cycles 14, 15 and 16, all eight
+slots, a screen page change between fetches, counter wrap and
+termination. It also compares every sprite pixel of the demo against
+the source bytes for eight consecutive frames.
+
+### Mid-scanline color bars
+
+Run `./monitor/monitor games/raster.prg` for an animated example. The demo
+turns off the text display, waits for the PAL frame boundary and writes
+seven colors to the border register $D020 during each 63-clock line.
+The pattern scrolls up one row per frame. Press Command+R or Ctrl+R to
+reset. Rebuild the PRG with `python3 games/raster.py`.
+
+The monitor draws up to the beam position before a video register change,
+a VIC bank change, a color RAM write or a write to display RAM in the
+active bank. A collision register read also draws the preceding pixels
+before clearing its latch. PAL timing uses eight dots per clock, with
+the X coordinate starting at 404, wrapping at 504 and reaching the
+40-column picture at 24. A register write affects the eight-dot group
+associated with its final CPU clock. The monitor presents complete
+frames, including borders, whether or not
+the program uses raster IRQs. At READY it shows live memory for editing
+and cursor blink.
+
+`./tests/raster.sh` checks the horizontal boundaries of color and scroll
+changes, overlapping sprites, collision reads, and consecutive demo frames.
+
+### Open borders and graphics fetches
+
+Run `./monitor/monitor games/borders.prg` to see the color bars cross
+the left and right edges in the normally closed top border. The blue
+background also extends through the bottom border. Press Command+R or
+Ctrl+R to reset. Rebuild the demo with `python3 games/borders.py`.
+
+The demo changes the row count on line 248 to miss both bottom border
+comparisons. It then switches from 40 to 38 columns in PAL cycle 56,
+after the narrow closing edge and before the wide one. Restoring 40
+columns on cycle 62 keeps the border open into the following line.
+The monitor tracks both border flip-flops and draws sprites in exposed
+areas. Idle graphics use the VIC bank’s final byte in standard text mode.
+
+The [PAL VIC-II timing diagrams](https://www.cebix.net/VIC-Article.txt)
+describe the separate matrix and graphics accesses. On a bad line the
+VIC fetches screen and color data into a 40-cell buffer starting at
+cycle 15. Graphics fetches start on cycle 16, twelve dots before output.
+Text and bitmap bytes already fetched survive later memory writes.
+Horizontal fine scroll controls when the next byte enters the shifter.
+
+`./tests/raster.sh` checks adjacent clock values around the two horizontal
+comparisons, vertical openings, sprites, idle data, glyph and color RAM
+writes, and synchronization of the demo across frames. It also checks
+each sprite fetch phase, X writes on either side of a match, and the
+last blocked and first available X matches during reload.
+
+### PAL VIC-II timing options
+
+The default is the MOS 6569. To try the later MOS 8565 timing, run
+`NTV64_VIC=8565 ./monitor/monitor games/crunch.prg` from the repo root.
+The command-line emulator accepts the same environment variable.
+
+All PAL models use 63 clocks per line and 312 lines per frame. Counting
+from dot 0 of a CPU write cycle, priority and horizontal expansion
+change at dot 6. Sprite X takes effect at the next clock. Multicolor
+mode changes at dot 7 on the 6569 and dot 6 on the 8565. The first
+dot of a color write retains the previous color on the 6569. On the
+8565 it turns light gray if the pixel selects the written register,
+even when writing the same value.
+
+These timing choices follow the
+[VICE cycle renderer](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/viciisc/vicii-draw-cycle.c).
+The CPU still groups accesses by instruction. All models share a base palette.
+
+### Light pen and PAL hardware probe
+
+Run `./monitor/monitor games/lightpen.prg` and left-click the screen.
+One click schedules a pulse at the next visit to that point, including
+when the TV cabinet is hidden. A center click reads X=$5C and Y=$97.
+X counts pairs of dots. Y wraps at 256. At the BASIC prompt the clock
+is paused, so a click takes effect when emulation resumes.
+
+CIA1 PB4 shares the pen input with joystick 1 fire. A falling edge samples
+the beam on the next clock. Only the first trigger per frame latches
+$D013/$D014. Holding PB4 low across the frame boundary gives $D1,$00.
+Bit 3 in $D019 records the interrupt and $D01A enables its delivery.
+Write 8 to $D019 to acknowledge it. The early `NTV64_VIC=6569R1`
+model raises this interrupt only on the held-low frame retrigger.
+The 8565 PB4 latch reads one X unit earlier than the 6569 for the same
+clock. See [VICE light pen timing](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/viciisc/vicii-lightpen.c).
+
+For a hardware comparison, transfer `games/lightpen.prg` to a PAL C64
+disk as LIGHTPEN. Leave joystick port 1 empty for the PB4 test.
+Use `LOAD"LIGHTPEN",8,1` then `SYS 49152`. The program drives PB4
+itself. Photograph the first two rows and record the VIC chip marking.
+Reset to exit. Rebuild with `python3 games/lightpen.py`.
+
+| Reading in hex | X | Y | IRQ bit 3 |
+| --- | --- | --- | --- |
+| PB4 EDGE | varies with polling phase | 28 | 08, or 00 on R1 |
+| HELD LOW | D1 | 00 | 08 |
+
+These are emulator predictions. The polling loop does not synchronize
+to a single CPU cycle, so compare X only at matching phases. LIVE keeps
+the latest coordinates and leaves any live interrupt flag set until reset.
+
+### Optional PAL display filter
+
+Use `NTV64_PAL=1 ./monitor/monitor games/crunch.prg` to try the filter.
+It reduces chroma bandwidth more than luma and averages the color
+differences with the preceding scanline, approximating a PAL receiver
+delay line. The filter affects the screen only. It does not simulate
+the RF carrier, dot crawl, phosphor persistence or light pen sensitivity.
+Omit the variable for the original sharp image.
+
+## Implementation and scope
+
+The CPU and support headers come from David Lee's
+[ntvao at 35662a8](https://github.com/davidly/ntvao/tree/35662a8) under CC0.
+The adapted core protects BASIC and KERNAL ROMs and replaces
+Apple-1 I/O with callbacks for the revision 3 KERNAL. Reset runs the ROM
+memory test. The host supplies text input and RUN/STOP. The ROM handles BASIC, tokenization, line editing and scrolling.
+
+This version targets BASIC with 38911 bytes free. The monitor paces loaded
+PRGs at PAL speed even before sound starts. Other programs run
+unthrottled until the first nonzero SID write. Both frontends then
+follow the audio clock until reset.
+The CPU can read character ROM through the $01 CHAREN bit. The monitor
+supports RAM fonts, standard and multicolor characters and bitmaps,
+and eight sprites. CIA2 selects the VIC bank. Writes under BASIC and
+KERNAL ROM are visible to the VIC. Fine scrolling uses the low three bits of $D016 and $D011
+with 38/40-column and 24/25-row borders. The running monitor tracks
+the row counter and latched screen data. Each sprite can use
+single-color or multicolor mode with horizontal and vertical expansion.
+The monitor captures backgrounds, sprites and collisions as the beam advances.
+The command-line frontend samples collisions once per frame when raster
+interrupts are disabled. Raster reads
+use PAL timing (312 lines of 63 cycles). The monitor maps two sets of
+keys to the active-low joystick inputs on CIA1. CIA1 has a basic time-of-day clock. Cartridge banking,
+cycle-accurate CIA and raster timing, physical gamepads, tape and full 1541 hardware emulation
+remain unimplemented. See the D64 section for disk support. Other hardware polling can still stall. Keep source listings on the host. Reset and quit lose edits.
+
+## Undocumented 6510 instructions
+
+The CPU implements 93 undocumented opcodes and the 12 JAM encodings.
+JAM stops instruction execution until reset. Unstable instructions use a
+deterministic model, including a $EE constant for XAA and immediate LAX.
+Results can differ on physical chips.
+
+Run `./tests/opcodes.sh` to check 151 documented and 93 undocumented
+opcodes against 2,440,000 [NMOS 6502 test cases](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224/6502/v1).
+The first run downloads the vectors to a temporary cache. Pass a directory
+as the first argument to keep them across runs. The harness compares final
+registers, flags, listed memory and total cycles. Individual bus accesses
+are outside its scope. Separate tests check each JAM and recovery on reset.
+
+`./tests/scroll.sh` also plays a temporary variant of the scrolling shooter.
+It checks that LAX and AXS execute repeatedly in the sprite sorting loop
+while the player moves and fires. To play that variant yourself, run
+
+```sh
+python3 tests/scroll-opcodes.py /tmp/sort.prg
+./monitor/monitor /tmp/sort.prg
+```

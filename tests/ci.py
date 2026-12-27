@@ -1,0 +1,72 @@
+"""Compile both frontends and test devices in an isolated, firmware-free tree."""
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+windows = os.name == 'nt'
+
+
+def run(*args):
+    subprocess.run(args, check=True, timeout=240)
+
+
+def test(name, *extra, sdl=False):
+    sources = [f'tests/{name}.cxx', *extra]
+    if windows:
+        flags = ['/I' + os.path.join(os.environ['SDL2_DIR'], 'include')] if sdl else []
+        libs = [os.path.join(os.environ['SDL2_DIR'], 'lib', 'x64', 'SDL2.lib')] if sdl else []
+        run('cl', '/nologo', '/std:c++17', '/O2', '/EHsc', '/DNOMINMAX', '/I.',
+            *flags, *sources, *libs, '/Fe:' + name + '.exe')
+        run('.\\' + name + '.exe')
+    else:
+        flags = shlex.split(subprocess.check_output(
+            ['pkg-config', '--cflags', '--libs', 'sdl2'], text=True)) if sdl else []
+        run(os.environ.get('CXX', 'c++'), '-std=c++17', '-O2', '-I.',
+            *sources, *flags, '-o', name)
+        run('./' + name)
+
+
+def check():
+    # Use the normal build scripts, but never read a user's firmware or
+    # overwrite a runnable emulator. Only the temporary manifest is synthetic.
+    for pattern in ('*.cxx', '*.hxx', 'm.*', 'build-roms.py', 'monitor/*.hxx',
+                    'monitor/m.sh', 'tests/*.hxx', 'tests/*.cxx'):
+        for src in root.glob(pattern):
+            if src.name == 'roms.hxx':
+                continue
+            dest = src.relative_to(root)
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copy2(src, dest)
+    Path('roms').mkdir()
+    with open('roms/SHA256', 'w') as manifest:
+        for name, size in [('basic',8192), ('kernal',8192), ('chargen',4096), ('dos1541',16384)]:
+            path = Path('roms', name + '-blank.bin')
+            data = bytes(size)
+            path.write_bytes(data)
+            print(hashlib.sha256(data).hexdigest(), path.as_posix(), file=manifest)
+    if windows:
+        run('cmd', '/c', 'm.bat')
+        run('.\\ntv64.exe', '--help')
+    else:
+        run('bash', 'm.sh')
+        run('bash', 'monitor/m.sh')
+        run('./ntv64', '--help')
+    test('cycles', '-DTEST_6502', 'mos6502.cxx')
+    test('timers')
+    test('sid')
+    test('sprites')
+    test('raster', '-DNTV64_NO_FIRMWARE', 'mos6502.cxx', sdl=True)
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            check()
+        finally:
+            os.chdir(root)

@@ -1,0 +1,32 @@
+name: Firmware-free builds
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  devices:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev pkg-config
+      - if: runner.os == 'macOS'
+        run: brew install sdl2 pkg-config
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./setup-sdl.ps1
+          "SDL2_DIR=$env:SDL2_DIR" >> $env:GITHUB_ENV
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python tests\ci.py
+      - if: runner.os != 'Windows'
+        run: python3 tests/ci.py
