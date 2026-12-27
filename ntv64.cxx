@@ -581,7 +581,12 @@ int main(int argc,char **argv) {
     bool interactive=isatty(STDIN_FILENO);
 #endif
     if (interactive) std::signal(SIGINT,[](int){interrupt=1;});
-    setvbuf(stdout,nullptr,_IOLBF,0);
+#ifdef _WIN32
+    // The Microsoft CRT rejects a zero-sized line buffer.
+    setvbuf(stdout,nullptr,_IONBF,0);
+#else
+    setvbuf(stdout,nullptr,_IOLBF,BUFSIZ);
+#endif
     for (;;) {
         runSlice();
         if (!waiting) continue;

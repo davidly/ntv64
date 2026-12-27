@@ -80,7 +80,7 @@ inline uint8_t lines() {
     unsigned out=serial.r[0]&serial.r[2];
     bool atn=host&8;
     bool data=(host&32)||(out&2)||(atn!=bool(out&16));
-    return (atn?128:0)|((host&16)||(out&8)?4:0)|data;
+    return (atn?128:0)|((host&16)||(out&8)?4:0)|(data?1:0);
 }
 inline void setHost(uint8_t pins) {
     if ((host^pins)&8) {
