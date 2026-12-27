@@ -349,7 +349,16 @@ bool c64_service(uint16_t pc) {
         if (pc==0xf13e && keys.empty() && checkInput) {
             checkInput=false;
 #ifdef _WIN32
-            if (_kbhit()) keys.push_back(std::toupper(_getch()));
+            // _kbhit only observes the console, even with redirected stdin.
+            if (_isatty(0)) {
+                if (_kbhit()) keys.push_back(std::toupper(_getch()));
+            } else {
+                auto input=reinterpret_cast<HANDLE>(_get_osfhandle(0));
+                DWORD available=0;
+                if (GetFileType(input)==FILE_TYPE_DISK ||
+                    (PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr) && available))
+                    readLine();
+            }
 #else
             pollfd fd{STDIN_FILENO,POLLIN,0};
             if (poll(&fd,1,0)>0 && (fd.revents&POLLIN)) readLine();

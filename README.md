@@ -605,9 +605,10 @@ physical keyboard focus.
 ## Regression suite
 
 On all three platforms, `python tests/ci.py` (use `python3` on Unix)
-checks compilation of both frontends and runs CPU, CIA, SID, VIC and
-drive timing tests. CI creates temporary zero-filled firmware placeholders
-in an isolated source copy. It cannot boot BASIC or test actual ROM behavior.
+builds both frontends and runs CPU, CIA, SID, VIC and drive timing tests.
+CI also checks redirected GETIN input, SDL fullscreen switching, keyboard
+matrix and joystick input with dummy drivers. An isolated source copy uses
+blank firmware placeholders and a tiny original 6510 echo test. It cannot boot BASIC or test actual ROM behavior.
 No binaries are published.
 
 With local firmware on macOS or Linux, run `./tests/regress.sh`.

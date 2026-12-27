@@ -16,7 +16,8 @@ def run(*args):
 
 
 def test(name, *extra, sdl=False):
-    sources = [f'tests/{name}.cxx', *extra]
+    source = 'ntv64.cxx' if name == 'keyboard' else f'tests/{name}.cxx'
+    sources = [source, *extra]
     if windows:
         flags = ['/I' + os.path.join(os.environ['SDL2_DIR'], 'include')] if sdl else []
         libs = [os.path.join(os.environ['SDL2_DIR'], 'lib', 'x64', 'SDL2.lib')] if sdl else []
@@ -47,6 +48,19 @@ def check():
         for name, size in [('basic',8192), ('kernal',8192), ('chargen',4096), ('dos1541',16384)]:
             path = Path('roms', name + '-blank.bin')
             data = bytes(size)
+            if name == 'kernal':
+                # Original 6510 echo probe. Poll the GETIN host hook, echo one
+                # byte through CHROUT and stop at the input prompt on CR.
+                data = bytearray(size)
+                data[0x1ffc:0x1ffe] = bytes.fromhex('00 e0')  # reset vector
+                for addr, code in [
+                    (0xe000, 'a9 03 85 9a 4c 3e f1'),  # select screen output
+                    (0xf13e, 'a5 c6 f0 fc ad 77 02 4c ca f1'),
+                    (0xf1ca, 'a2 00 86 c6 c9 0d f0 03 4c 3e f1 4c cd e5'),
+                ]:
+                    probe = bytes.fromhex(code)
+                    offset = addr - 0xe000
+                    data[offset:offset+len(probe)] = probe
             path.write_bytes(data)
             print(hashlib.sha256(data).hexdigest(), path.as_posix(), file=manifest)
     if windows:
@@ -56,6 +70,14 @@ def check():
         run('bash', 'm.sh')
         run('bash', 'monitor/m.sh')
         run('./ntv64', '--help')
+    os.environ.update(SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
+    command = '.\\ntv64.exe' if windows else './ntv64'
+    output = subprocess.check_output([command], input='ab42\n', text=True, timeout=10)
+    if output != 'AB42\n':
+        raise RuntimeError(f'GETIN pipe echo mismatch: {output!r}')
+    print('GETIN pipe input passed')
+    test('keyboard', '-DMONITOR', '-DTEST_KEYBOARD', '-DNTV64_NO_FIRMWARE',
+         'mos6502.cxx', sdl=True)
     test('cycles', '-DTEST_6502', 'mos6502.cxx')
     test('timers')
     test('sid')

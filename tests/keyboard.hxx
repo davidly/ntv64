@@ -27,7 +27,9 @@ static int testKeyboard(SDL_Window *w) {
             exit(1);
         }
     };
+#ifndef NTV64_NO_FIRMWARE
     while (!waiting) runSlice();
+#endif
     SDL_Event toggle{};
     toggle.type=SDL_KEYDOWN;
     toggle.key.keysym.sym=SDLK_RETURN;
@@ -73,6 +75,7 @@ static int testKeyboard(SDL_Window *w) {
             handle(e,w);
         }
     };
+#ifndef NTV64_NO_FIRMWARE
     // Mix normal host typing and clicks to enter PRINT 6*7 in BASIC.
     SDL_Event text{};
     text.type=SDL_TEXTINPUT;
@@ -119,6 +122,7 @@ static int testKeyboard(SDL_Window *w) {
     check(cpu.pc==(memory[0xfffa]+256*memory[0xfffb]) && !waiting,"RESTORE NMI");
     reset();
     while (!waiting) runSlice();
+#endif
     key(SDLK_F12);
     for (int id=0;id<64;++id) {
         mouse(id,0,24,true);
@@ -136,6 +140,7 @@ static int testKeyboard(SDL_Window *w) {
     up.button.button=SDL_BUTTON_LEFT;
     handle(up,w);
     check(scan(0,0)==0,"release outside keyboard");
+#ifndef NTV64_NO_FIRMWARE
     puts("On-screen keyboard passed: BASIC, symbols, modifiers, RESTORE and 64 switches");
     // Independent expected host keys indexed by unshifted PETSCII code.
     auto host=[](int c)->SDL_Keycode {
@@ -173,6 +178,7 @@ static int testKeyboard(SDL_Window *w) {
         key(k,false);
         check(scan(0,0)==0 && scan(1,0)==0,"release",i);
     }
+#endif
     key(SDLK_UP);
     key(SDLK_DOWN);
     check(scan(0,0)==128 && scan(0,0xfd)==128,"shifted cursor");
@@ -206,7 +212,8 @@ static int testKeyboard(SDL_Window *w) {
     key(SDLK_w,false);
     key(SDLK_SPACE);
     check(scan(0,255)==16,"joystick port 1");
-    puts("Keyboard passed: 64 switches, both scan directions, chords, focus and joysticks");
+    puts("Keyboard passed: 64 mouse switches, chords, focus and joysticks");
+#ifndef NTV64_NO_FIRMWARE
     releaseKeys();
     reset();
     check(loadProgram("keyboard.bas"),"load keyboard demo");
@@ -227,5 +234,6 @@ static int testKeyboard(SDL_Window *w) {
     until([]{return waiting;},"RUN/STOP");
     check(onScreen("RESTORE TEXT INPUT"),"demo exit");
     puts("BASIC matrix demo passed");
+#endif
     return 0;
 }
