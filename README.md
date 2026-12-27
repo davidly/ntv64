@@ -575,7 +575,7 @@ Use a C++17 compiler, Python 3, curl, pkg-config and SDL2 for both builds. On ma
 python3 test-sound.py
 ```
 
-The sound test uses SDL's disk driver on macOS and Linux to check the
+The sound test uses SDL's disk driver on Windows, macOS and Linux to check the
 recorded pitch, noise and release from both programs without speakers.
 SDL prints a diagnostic when it selects the disk driver.
 
@@ -611,10 +611,17 @@ matrix and joystick input with dummy drivers. An isolated source copy uses
 blank firmware placeholders and a tiny original 6510 echo test. It cannot boot BASIC or test actual ROM behavior.
 No binaries are published.
 
-With local firmware on macOS or Linux, run `./tests/regress.sh`.
-This rebuilds both programs, generates the raster demos from Python
-and uses SDL dummy drivers. It checks BASIC, monitor input, PAL timing,
-CIA timers, banking, keyboard input, SID synthesis and captured audio.
+With local firmware on macOS or Linux, run `./tests/regress.sh`. On Windows
+use `python tests\regress_windows.py` in the x64 developer prompt with
+`SDL2_DIR` set as above. The Windows runner includes `m.bat` and `smoke.bat`.
+
+Both suites rebuild the CLI and monitor and check BASIC, monitor input,
+PAL timing and generated raster demos, CIA timers, banking, keyboard input,
+SID synthesis and captured audio. They also run `tests/drive.py`, which
+creates temporary blank disks and checks that each disk mode can list,
+load and replace a BASIC program saved by the other. No game files are needed.
+These automated tests use SDL dummy and disk drivers. Run the desktop
+checks above separately for window focus, keyboard and speaker output.
 
 With the optional local sample disk and PRGs above, run
 `NTV64_GAMES=1 ./tests/regress.sh` to add disk saves, bitmap modes,

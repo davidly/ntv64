@@ -15,26 +15,25 @@ def run(*args):
     subprocess.run(args, check=True, timeout=240)
 
 
-def test(name, *extra, sdl=False):
+def test(name, *extra, defines=(), sdl=False):
     source = 'ntv64.cxx' if name == 'keyboard' else f'tests/{name}.cxx'
     sources = [source, *extra]
+    macros = ['-D' + name for name in defines]
     if windows:
         flags = ['/I' + os.path.join(os.environ['SDL2_DIR'], 'include')] if sdl else []
         libs = [os.path.join(os.environ['SDL2_DIR'], 'lib', 'x64', 'SDL2.lib')] if sdl else []
         run('cl', '/nologo', '/std:c++17', '/O2', '/EHsc', '/DNOMINMAX', '/I.',
-            *flags, *sources, *libs, '/Fe:' + name + '.exe')
+            *macros, *flags, '/Fe:' + name + '.exe', *sources, *libs)
         run('.\\' + name + '.exe')
     else:
         flags = shlex.split(subprocess.check_output(
             ['pkg-config', '--cflags', '--libs', 'sdl2'], text=True)) if sdl else []
         run(os.environ.get('CXX', 'c++'), '-std=c++17', '-O2', '-I.',
-            *sources, *flags, '-o', name)
+            *macros, *sources, *flags, '-o', name)
         run('./' + name)
 
 
-def check():
-    # Use the normal build scripts, but never read a user's firmware or
-    # overwrite a runnable emulator. Only the temporary manifest is synthetic.
+def copy_sources():
     for pattern in ('*.cxx', '*.hxx', 'm.*', 'build-roms.py', 'monitor/*.hxx',
                     'monitor/m.sh', 'tests/*.hxx', 'tests/*.cxx'):
         for src in root.glob(pattern):
@@ -43,6 +42,11 @@ def check():
             dest = src.relative_to(root)
             dest.parent.mkdir(exist_ok=True)
             shutil.copy2(src, dest)
+
+
+def check():
+    # Never read local firmware or overwrite a runnable emulator in CI.
+    copy_sources()
     Path('roms').mkdir()
     with open('roms/SHA256', 'w') as manifest:
         for name, size in [('basic',8192), ('kernal',8192), ('chargen',4096), ('dos1541',16384)]:
@@ -76,13 +80,13 @@ def check():
     if output != 'AB42\n':
         raise RuntimeError(f'GETIN pipe echo mismatch: {output!r}')
     print('GETIN pipe input passed')
-    test('keyboard', '-DMONITOR', '-DTEST_KEYBOARD', '-DNTV64_NO_FIRMWARE',
-         'mos6502.cxx', sdl=True)
-    test('cycles', '-DTEST_6502', 'mos6502.cxx')
+    test('keyboard', 'mos6502.cxx', sdl=True,
+         defines=('MONITOR', 'TEST_KEYBOARD', 'NTV64_NO_FIRMWARE'))
+    test('cycles', 'mos6502.cxx', defines=('TEST_6502',))
     test('timers')
     test('sid')
     test('sprites')
-    test('raster', '-DNTV64_NO_FIRMWARE', 'mos6502.cxx', sdl=True)
+    test('raster', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
 
 
 if __name__ == '__main__':

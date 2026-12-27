@@ -11,6 +11,7 @@ unset NTV64_MUTE
 ./tests/raster.sh
 ./tests/timers.sh
 python3 tests/banking.py
+python3 tests/drive.py
 ./tests/keyboard.sh
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/sid"; rmdir "$tmp"' EXIT
