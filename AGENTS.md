@@ -45,3 +45,43 @@ Keep ROMs, roms.hxx, executables containing firmware, game files, screenshots
 and save images out of Git and CI artifacts. Preserve local files and use
 temporary disk copies for save tests. Game tests are optional. See README.md
 for filenames and controls. Run ./tests/regress.sh on Unix with local ROMs.
+
+## PAL video follow-up
+
+After pulling 28cb689, the macOS and Ubuntu VM core suites passed with
+the new drive exchange test. On VICE 3.9 x64sc (6569R3), the ECM, border,
+sprite crunch and synchronized light pen frames matched after palette
+normalization and aligning the visible raster origins (line 16 in VICE,
+15 here). For a repeat comparison, load each generated PRG at its stored
+address from the BASIC prompt and run SYS 49152. Compare stable frames
+with the PAL filter disabled. The ECM generator is games/ecm.py.
+
+The light pen probe now synchronizes before driving CIA1 PB4. The raster
+tests cover seven phases each on 6569R3, 6569R1 and 8565, including the
+separate horizontal and vertical wraps. Physical PAL readings remain open.
+Late YSCROLL now has PAL VSP, FLI and line-crunch checks in tests/raster.cxx.
+Run python3 games/dma.py to regenerate the two PRGs locally. The x64sc
+comparison used ordinary stores on line 51, cycles 10–63 to start a fetch
+and 15 instruction timings around the line boundary to cancel one.
+Useful follow-ups include read-modify-write instructions on $D011 and
+sprite DMA overlapping a late fetch. Avoid assuming the ordinary-store
+bus nibble applies when a second write follows the first.
+
+PAL demo checks
+---------------
+The optional tests in tests/extras.sh use local builds in games/extras.
+Keep the PRGs, third-party sources, firmware and VICE captures out of git.
+The Cubism builds use clauspruefer/c64_demos at 1ea24549c9379b6de8b3f77536385a4437665f3e,
+demos/cubism/part1 (cubism-logo) and part2 (cubism-sine). The Caruso builds
+use Fabrizio-Caruso/C64_Multiplexor_C_LIB at bcae0529d9f91621ab6da348e67bdd131d6b64b6,
+many_sprites_test, raster_split_test and sin_scroller_test (caruso-many,
+caruso-split and caruso-sine). Both Cubism parts and caruso-sine call a
+local triangle sweep instead of the original player. The counter addresses
+and timing depend on these specific builds. Stock releases are unsuitable.
+
+The reference is x64sc 3.9 PAL 6569R3, starting at $080d after loading
+at the BASIC prompt. Capture at line 300 of frames 254 through 261.
+Compare palette indices in rows 16 through 286, skipping the first
+ntv64 row and last VICE row. Keep one fixed launch offset per program.
+The IRQ test covers instruction boundaries near raster compare. The
+XSCROLL test checks glyph starts on both sides of a clock 24 write.

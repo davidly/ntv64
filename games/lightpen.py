@@ -59,8 +59,24 @@ store(0xd01a, 0)
 store(0xdc02, 0)
 store(0xdc03, 0)
 store(0xdc01, 0)
-# Wait for line 256+, then line 40 of a fresh frame.
-emit('2c 11 d0 10 fb 2c 11 d0 30 fb a9 28 cd 12 d0 d0 fb')
+# Two raster reads 62 clocks apart agree only on cycles 1 and 63.
+# Retry after 71 clocks, coprime with the 63 clocks on a PAL line.
+emit('2c 11 d0 10 fb')
+align = len(code)
+emit('ea ad 12 d0')
+code.extend([0xea]*29)
+emit('cd 12 d0')
+code.extend([0xd0,(align-len(code)-2)&255])
+# Keep that phase until line 40 by taking exactly 63 cycles per retry.
+for read, exit_op in [('2c 11 d0',0x10), ('cd 12 d0',0xf0)]:
+    if exit_op == 0xf0:
+        emit('a9 28')
+    wait = len(code)
+    emit(read)
+    code.extend([exit_op,30])
+    code.extend([0xea]*27)
+    addr(0x4c,0xc000+wait)
+    assert len(code) < 256
 store(0xd019, 8)
 store(0xdc03, 16)  # enable the low output
 emit('ea ea')

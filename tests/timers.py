@@ -70,5 +70,5 @@ with tempfile.TemporaryDirectory() as tmp:
                        input='print peek(678)\nfor i=49408 to 49416:print peek(i):next\n',
                        timeout=10, check=True)
     values = [int(s) for s in p.stdout.splitlines() if s.strip().isdigit()]
-    assert values == [1, 44, 129, 0, 131, 72, 0, 1, 0, 1], (values, p.stdout)
+    assert values == [1, 47, 129, 0, 131, 72, 0, 1, 0, 1], (values, p.stdout)
     print('CIA timers passed: countdown, reload, cascade, IRQ and NMI')

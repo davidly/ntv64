@@ -671,6 +671,12 @@ The timers support pulse and toggle output on PB6 and PB7. Reading the
 interrupt control register acknowledges the pending sources. CIA1 drives
 IRQ and CIA2 drives edge-triggered NMI.
 
+The PHI2 timer tests cover startup with and without force load, reload
+timing, and the interrupt control register. A separate CIA1 probe uses
+24 one-shot settings and checks the return address saved on IRQ entry
+against x64sc. This distinguishes an interrupt arriving on the last
+clock of an instruction from one the CPU has already sampled.
+
 The KERNAL detects PAL at startup and programs CIA1 Timer A to update
 the BASIC jiffy clock. TI measures emulated time. For elapsed host time
 when benchmarking an unthrottled program, use a command such as
@@ -710,6 +716,59 @@ loses five clocks for one sprite or 19 clocks for all eight on a line.
 Vertical expansion repeats rows for 42 fetch lines instead of 21.
 The raster test covers each slot, overlapping requests, late enables and
 bad lines. The scrolling game reports sprite stalls separately.
+
+### VSP, FLI and line crunch
+
+Build both standalone PAL probes with `python3 games/dma.py`. Start one
+at a time and reset to exit.
+
+```sh
+./monitor/monitor games/vsp.prg
+./monitor/monitor games/fli.prg
+```
+
+In the **VSP** probe, a write to $D011 on cycle 22 of line 51 starts
+screen fetches eight cells late. Look for the black gap at the top left.
+Only 32 cells are fetched on that line, so later rows start eight cells
+earlier in memory. This emulates the visible effect. It does not simulate
+the RAM corruption possible on some physical C64s.
+
+The **FLI** probe switches among eight screen matrices at $4000–$5FFF
+over a single high-resolution bitmap at $6000. Starting on line 52
+it writes YSCROLL on cycle 14, after the VIC has sampled its row counter.
+This changes colors every scanline while the bitmap advances. The pale
+24-pixel stripe on the left is expected. During the three clocks of
+bus handover, the VIC gets $FF instead of the screen byte. In modes
+using color RAM the low nibble comes from the pending opcode for these
+ordinary stores. The last fetch-eligible PAL line is 247.
+
+The opposite timing trick, **line crunch**, cancels a scheduled fetch
+after the VIC has entered display state. It can advance the video
+counter by 40 while displaying the previous matrix contents.
+
+`./tests/raster.sh` checks CPU stalls and matrix data at 54 write timings,
+cancellation across the line boundary, and eight complete active images
+per demo. Reference hashes use VICE 3.9 x64sc, PAL 6569R3, unfiltered,
+with a 320 by 200 crop starting at (32,35) in its 384 by 272 output.
+Hash the C64 palette indices in row order, one byte per pixel. The same
+crop starts at (32,36) in ntv64. See sections 3.14.3–3.14.6 of the
+[VIC-II timing reference](https://www.cebix.net/VIC-Article.txt).
+
+### Extended background color mode
+
+Run `python3 games/ecm.py` and `./monitor/monitor games/ecm.prg`.
+Each column shows the same letters on a different background. The top
+two bits of the screen code select $D021 through $D024. The remaining
+six bits select one of 64 glyphs. In the central stripe the program
+turns on multicolor mode, then bitmap mode, then turns multicolor off.
+With ECM active, all three combinations produce black pixels on lines
+102 through 149. The foreground mask still controls sprite priority
+and collisions. See the [VIC-II graphics modes](https://www.cebix.net/VIC-Article.txt),
+sections 3.7.3.5 through 3.7.3.8.
+
+The PAL raster test checks every active pixel over eight frames. To
+compare on hardware, load the generated PRG with secondary address 1
+and enter `SYS 49152`. Reset to exit.
 
 ### Sprite crunch and data fetches
 
@@ -767,6 +826,13 @@ Run `./monitor/monitor games/borders.prg` to see the color bars cross
 the left and right edges in the normally closed top border. The blue
 background also extends through the bottom border. Press Command+R or
 Ctrl+R to reset. Rebuild the demo with `python3 games/borders.py`.
+
+The same script builds eight sprite probes. Run
+`./monitor/monitor games/mux71.prg` to see sprite 7 in the open right
+border and four more times in the playfield. The first digit selects
+sprite 4 through 7. The second selects the left (0) or right (1) edge.
+The raster suite compares eight complete frames of each probe with
+the shared 384 by 271 pixel area of x64sc 3.9 PAL 6569R3.
 
 The demo changes the row count on line 248 to miss both bottom border
 comparisons. It then switches from 40 to 38 columns in PAL cycle 56,
@@ -831,11 +897,13 @@ Reset to exit. Rebuild with `python3 games/lightpen.py`.
 
 | Reading in hex | X | Y | IRQ bit 3 |
 | --- | --- | --- | --- |
-| PB4 EDGE | varies with polling phase | 28 | 08, or 00 on R1 |
+| PB4 EDGE | 46 on 6569 and 6569R1, 45 on 8565 | 28 | 08, or 00 on R1 |
 | HELD LOW | D1 | 00 | 08 |
 
-These are emulator predictions. The polling loop does not synchronize
-to a single CPU cycle, so compare X only at matching phases. LIVE keeps
+The probe synchronizes using two raster reads 62 clocks apart, then
+drives PB4 on cycle 30 of line 40. These readings match VICE 3.9 x64sc
+on its three PAL models. Physical hardware confirmation is still open.
+LIVE keeps
 the latest coordinates and leaves any live interrupt flag set until reset.
 
 ### Optional PAL display filter

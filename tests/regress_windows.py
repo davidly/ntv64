@@ -28,7 +28,7 @@ def main():
             for name in ('roms.hxx', 'SDL2.dll', 'keyboard.bas'):
                 shutil.copyfile(ci.root / name, name)
             Path('games').mkdir()
-            for name in ('lightpen', 'raster', 'borders', 'crunch'):
+            for name in ('lightpen', 'raster', 'borders', 'crunch', 'ecm', 'dma'):
                 script = Path('games') / (name + '.py')
                 shutil.copyfile(ci.root / script, script)
                 ci.run(sys.executable, script)

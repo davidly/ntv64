@@ -23,7 +23,7 @@ for game in blackjack briscola unigames motron gladsheim raid; do
     cmp "games/extras/$game.d64" "$tmp/$game.d64"
 done
 
-for game in ballnchain beltrunner corescape goftancient metalmayhem minotrace overload plekthora portalbuster shalldom; do
+for game in cubism-logo cubism-sine caruso-sine caruso-many caruso-split ballnchain beltrunner corescape goftancient metalmayhem minotrace overload plekthora portalbuster shalldom; do
     if test -f "games/extras/$game.prg"; then "$tmp/extras" "$game"; fi
 done
 

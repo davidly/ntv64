@@ -1,0 +1,90 @@
+"""Build standalone PAL FLI and VSP bitmap probes. Load at $C000 and SYS 49152."""
+from pathlib import Path
+
+
+def build(name, shift=None):
+    """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
+    code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
+
+    def emit(data):
+        code.extend(bytes.fromhex(data))
+
+    def store(reg, value):
+        code.extend([0xa9, value, 0x8d, reg, 0xd0])
+
+    def branch(target):
+        delta = target-len(code)-2
+        assert -128 <= delta < 128 and target//256 == (len(code)+2)//256
+        code.extend([0xd0, delta & 255])
+
+    def delay(clocks):
+        if clocks & 1:
+            emit('24 02')
+            clocks -= 3
+        assert clocks >= 0
+        code.extend([0xea]*(clocks//2))
+
+    # Eight matrices at $4000-$5fff. Each has a different color pattern.
+    for m in range(8):
+        loop = len(code)
+        code.extend([0xbd, 0xf0+m, 0xcd])
+        for page in range(4):
+            code.extend([0x9d,0,0x40+m*4+page])
+        code.append(0xe8)
+        branch(loop)
+    assert len(code) < 256
+    code.extend([0x4c,0,0xc1])
+    code.extend(bytes(256-len(code)))
+    loop = len(code)
+    emit('bd 00 cf')
+    for page in range(32):
+        code.extend([0x9d,0,0x60+page])
+    code.append(0xe8)
+    branch(loop)
+    emit('ad 00 dd 29 fc 09 02 8d 00 dd')  # VIC bank 1
+    store(0x16,8)
+    emit('4c 00 c2')
+    code.extend(bytes(512-len(code)))
+
+    # Lock onto a PAL line boundary with two raster reads 62 clocks apart.
+    emit('2c 11 d0 10 fb')
+    store(0x18,8)
+    store(0x11,0x3c if shift is not None else 0x3b)
+    align = len(code)
+    emit('ea ad 12 d0')
+    delay(58)
+    emit('cd 12 d0')
+    branch(align)
+    for read, op in [('2c 11 d0',0x10), ('cd 12 d0',0xf0)]:
+        if op == 0xf0:
+            emit('a9 32')
+        wait = len(code)
+        emit(read)
+        code.extend([op,30])
+        delay(54)
+        code.extend([0x4c,wait&255,0xc2])
+
+    # Arrive on line 50 after cycle 18.
+    if shift is not None:
+        delay(63-18+14+shift-6)
+        store(0x11,0x3b)
+    else:
+        # Line 51 is a normal bad line (43 stolen cycles). Starting on
+        # line 52, change the matrix and write YSCROLL on cycle 14.
+        delay(2*63-18+14-43-23)
+        for y in range(1,200):
+            store(0x18,8+16*(y&7))
+            emit('48 68 ea ea')  # PHA, PLA, NOP, NOP: 11 clocks
+            store(0x11,0x38+((51+y)&7))
+    emit('4c 00 c2')
+    assert len(code) <= 0xdf0
+    code.extend(bytes(0xdf0-len(code)))
+    ramp = [6,14,3,13,1,7,10,8,2,9,11,12,15,5,4,0]
+    code.extend((ramp[x%16]<<4)|ramp[(x+5)%16] for x in range(272))
+    code.extend([0x18,0x3c,0x7e,0xff,0xff,0x7e,0x3c,0x18]*32)
+    Path(__file__).with_name(name+'.prg').write_bytes(b'\x00\xc0'+code)
+
+
+if __name__ == '__main__':
+    build('vsp', 8)
+    build('fli')

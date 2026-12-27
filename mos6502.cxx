@@ -199,7 +199,13 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         (a<=0xd02e || (a>=0xd800 && a<0xdc00) || a==0xdd00 || a==0xdd02))
         vic::beforeWrite(cycles,a,v);
     if (a==0xd017) vic::dma.expansionWrite(v,cycles);
-    if (a==0xd011 && (v&16) && vic::line(cycles-1)==48) vic::displayLatched=true;
+    if (a==0xd011) {
+        if ((v&16) && vic::line(cycles-1)==48) vic::displayLatched=true;
+        if ((vic::capture || vic::rasterEnabled()) && ((memory[a]^v)&7)) {
+            auto next=uint16_t(cpu.pc+ins_6502[banking::peek(cpu.pc)].length);
+            vic::pipe.scrollWrite(cycles,v,banking::peek(next));
+        }
+    }
     if (a==0xd019) {
         memory[a]&=~(v&9);
         return;
@@ -583,7 +589,7 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
         } else {
             vic::finishLines(cycles);
             bool nmi=cia::chips[1].edge;
-            bool request=cia::chips[0].asserted || vic::irqPending();
+            bool request=cia::chips[0].irqSampled() || vic::irqSampled(cycles);
             if (nmi || (request && !fInterruptDisable)) {
                 cia::chips[1].edge=false;
                 if (drive::enabled()) {

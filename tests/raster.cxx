@@ -142,7 +142,7 @@ static void colorBars() {
     completeFrame();
     const auto& image=vic::picture();
     for (int x=0;x<320;++x)
-        assert(image[dot(100,x)]==(x<61 ? 2 : x<109 ? 5 : 7));
+        assert(image[dot(100,x)]==(x<57 ? 2 : x<105 ? 5 : 7));
 }
 static void horizontalEffects() {
     // Polling programs can produce color bars without enabling raster IRQs.
@@ -171,6 +171,22 @@ static void horizontalEffects() {
     completeFrame();
     for (int x=0;x<320;++x)
         assert(bool(vic::picture()[dot(100,x)]&vic::foreground)==((x&1)==(x>=64)));
+
+    // Clock 24 spans x=60..67. The old scroll must still launch
+    // the glyph at x=60, then the new scroll restarts it at x=64.
+    prepare();
+    memory[0xd018]=0x12;
+    memory[0xd016]=12;
+    memset(memory+0x800,0x80,8);
+    memset(memory+0xd800,1,1000);
+    cpu.a=8;
+    position(100,20);
+    memory[cpu.pc]=0x8d;
+    memory[cpu.pc+1]=0x16;
+    memory[cpu.pc+2]=0xd0;
+    completeFrame();
+    for (int x=56;x<72;++x)
+        assert(bool(vic::picture()[dot(100,x)]&vic::foreground)==(x==60 || x==64));
 
     // Two solid sprites overlap x=56..79. Read and clear the collision
     // latch before the row ends, then verify the remaining dots keep the new color.
@@ -344,8 +360,9 @@ static void revisionTests() {
             storeAt(100,24,reg,5);
             completeFrame();
             auto& bg=vic::picture();
-            assert(bg[dot(100,59)]==2);
-            assert(bg[dot(100,60)]==(modern && reg==0xd021 ? 15 : 2));
+            assert(bg[dot(100,56)]==2);
+            assert(bg[dot(100,57)]==(!modern && reg==0xd021 ? 5 : 2));
+            assert(bg[dot(100,60)]==(reg==0xd020 ? 2 : modern ? 15 : 5));
             assert(bg[dot(100,61)]==(reg==0xd021 ? 5 : 2));
         }
         for (int reg:{0xd01b,0xd01c,0xd027,0xd01d}) {
@@ -557,6 +574,104 @@ static void fetchTiming() {
     puts("Fetch pipeline passed: timed glyph writes and latched color RAM");
 }
 
+static void extendedColor() {
+    prepare();
+    memory[0xd011]=0x5b;
+    memory[0xd016]=8;
+    memory[0xd018]=0x18; // $0400 screen, $2000 RAM font
+    memory[0xdd02]=0;
+    memory[0x21f8]=0x80;
+    for (int group=0;group<4;++group) {
+        memory[0xd021+group]=2+group;
+        memory[0x400+group]=63+64*group;
+        memory[0xd800+group]=13;
+        assert(vic::background(8*group,0)==(vic::foreground|13));
+        assert(vic::background(8*group+1,0)==2+group);
+    }
+    // A black pixel can still be foreground. In multicolor mode the
+    // top bit of each pair controls both dots, except for low-ink text.
+    for (int mode=1;mode<=3;++mode) {
+        memory[0xd011]=mode&2 ? 0x7b : 0x5b;
+        memory[0xd016]=mode&1 ? 24 : 8;
+        for (int ink:{1,9}) {
+            vic::Cell cell{255,uint8_t(ink)};
+            for (int bit=0;bit<8;++bit) {
+                bool paired=mode==3 || (mode==1 && ink==9);
+                int flag=(0x96 & (128>>(paired ? bit&6 : bit))) ? vic::foreground : 0;
+                assert(vic::decode(cell,0x96,bit)==flag);
+            }
+            // ECM clears A9 and A10 without losing the upper bitmap address.
+            int addr=mode==1 ? 0x21f8 : 0x39f8;
+            memory[addr]=0x96;
+            assert(vic::graphicByte(cell,1023,0)==0x96);
+        }
+    }
+    // Invalid text mode: the display is black, but an opaque sprite
+    // behind the graphics still collides with each foreground pair.
+    prepare();
+    memory[0xd011]=0x5b;
+    memory[0xd016]=24;
+    memory[0xd018]=0x12;
+    memory[0xd000]=80;
+    memory[0xd01b]=1;
+    memory[0xd027]=7;
+    memory[0x7f8]=0x30;
+    memset(memory+0xc00,255,63);
+    memset(memory+0x800,0x99,8);
+    memset(memory+0xd800,9,1000);
+    spritesOn(1,99);
+    completeFrame();
+    for (int x=56;x<80;++x) {
+        assert((vic::picture()[dot(100,x)]&15)==0);
+        assert(vic::completed()[dot(100,x)]==((x&2) ? 8 : 0));
+    }
+    assert(memory[0xd01f]&1);
+    puts("ECM passed: four backgrounds, graphics addresses, invalid mode priority and collisions");
+}
+
+static void dmaDelay() {
+    // Start idle. Bring the next bad line forward from 52 to 51 by
+    // overwriting YSCROLL at each possible clock around the fetch window.
+    for (int clock=10;clock<=63;++clock) {
+        prepare();
+        memory[0xd011]=0x1c;
+        memory[0xd018]=0x12;
+        for (int i=0;i<40;++i) {
+            memory[0x400+i]=i+1;
+            memory[0xd800+i]=3;
+        }
+        storeAt(51,clock,0xd011,0x1b);
+        // The next opcode (JMP) supplies $C on the otherwise floating
+        // color bus. A read stalls until the end of cycle 54.
+        assert(cpu.emulate(1)==unsigned(3+std::max(0,54-std::max(11,clock))));
+        while (vic::phase<52*63) cpu.emulate(1);
+        const auto& p=vic::pipe;
+        int count=std::clamp(54-clock,0,40);
+        int stray=std::clamp(clock-11,0,3);
+        for (int i=0;i<40;++i) {
+            assert(p.cells[i].code==(i>=count ? 0 : i<stray ? 255 : i+1));
+            assert(p.cells[i].ink==(i>=count ? 0 : i<stray ? 12 : 3));
+        }
+        assert(p.display==(clock<63));
+        assert(p.row==(clock<14 ? 1 : clock<58 ? 0 : 7));
+        assert(p.base==(clock<14 ? 0 : count));
+        while (vic::phase<53*63) cpu.emulate(1);
+        if (clock>=58) assert(p.base==(clock==63 ? 0 : 40) && !p.display);
+    }
+    // Cancel a bad line before clock 14. The initial match already
+    // switched to display state, so 40 graphics reads use stale cells.
+    for (int clock=0;clock<=12;++clock) {
+        prepare();
+        memory[0xd018]=0x12;
+        memory[0x400]=42;
+        storeAt(50,63+clock,0xd011,0x1c);
+        while (vic::phase<52*63) cpu.emulate(1);
+        assert(vic::pipe.base==(clock ? 40 : 0));
+        assert(!vic::pipe.display && vic::pipe.cells[0].code==0);
+    }
+    puts("DMA delay passed: 54 YSCROLL phases, CPU stalls, matrix addresses and bus colors");
+}
+
 static void demo() {
     reset();
     assert(loadProgram("games/raster.prg"));
@@ -593,6 +708,28 @@ static void demo() {
     }
     puts("Border demo passed: synchronized side and vertical openings");
 
+    // The same hardware sprite crosses an open border and reappears
+    // four times in the playfield. Compare the combined image with
+    // x64sc 3.9 PAL 6569R3 over the common rows 16 through 286.
+    for (int slot=4;slot<=7;++slot) for (int right=0;right<=1;++right) {
+        char path[32];
+        snprintf(path,sizeof path,"games/mux%d%d.prg",slot,right);
+        reset();
+        assert(loadProgram(path));
+        for (int i=0;i<10;++i) frame();
+        for (int i=0;i<8;++i) {
+            frame();
+            uint32_t hash=2166136261u;
+            for (int pos=384;pos<384*272;++pos) {
+                int bg=vic::picture()[pos], sprite=vic::completed()[pos];
+                int color=sprite && !(bg&vic::border) ? sprite-1 : bg&15;
+                hash=(hash^color)*16777619u;
+            }
+            assert(hash==(right ? 0xb73bbf1au : 0x55a92a0au));
+        }
+    }
+    puts("Open border multiplexing passed for slots 4-7 on both sides");
+
     reset();
     assert(loadProgram("games/crunch.prg"));
     for (int i=0;i<6;++i) frame();
@@ -610,9 +747,58 @@ static void demo() {
         }
     }
     puts("Crunch demo passed: normal, doubled and crunched data over eight frames");
+
+    reset();
+    assert(loadProgram("games/ecm.prg"));
+    for (int i=0;i<8;++i) frame();
+    for (int i=0;i<8;++i) {
+        frame();
+        for (int y=0;y<200;++y) for (int x=0;x<320;++x) {
+            int code=memory[0x400+y/8*40+x/8];
+            int colors[]={6,2,5,4};
+            bool ink=chargenRom[8*(code&63)+y%8] & (128>>(x%8));
+            int expected=(y>=51 && y<99) ? 0 : ink ? 1 : colors[x/80];
+            assert((vic::picture()[dot(51+y,x)]&15)==expected);
+        }
+    }
+    puts("ECM demo passed: 320 x 200 pixels, three invalid mode bands, eight frames");
+
+    // FNV-1a over the 320x200 active palette indices, in raster order.
+    // Reference captures: VICE 3.9 x64sc, PAL 6569R3, no filters.
+    for (bool fli:{false,true}) {
+        reset();
+        assert(loadProgram(fli ? "games/fli.prg" : "games/vsp.prg"));
+        for (int i=0;i<10;++i) frame();
+        for (int i=0;i<8;++i) {
+            frame();
+            uint64_t hash=14695981039346656037ULL;
+            for (int line=51;line<251;++line) for (int x=0;x<320;++x) {
+                hash^=vic::picture()[dot(line,x)]&15;
+                hash*=1099511628211ULL;
+            }
+            assert(hash==(fli ? 0x46e4edd0a73900d7ULL : 0x350d1cc7b59885d1ULL));
+        }
+    }
+    puts("VSP and FLI passed: eight frames each matched the PAL reference");
 }
 
 static void lightPenTests() {
+    // x64sc 3.9 PAL, synchronized PB4 probe with 0, 2, 12, 32, 34, 44
+    // and 46 extra clocks. Raster Y and horizontal X wrap separately.
+    struct Sample { unsigned clock, x, y; };
+    const Sample samples[]={{30,0x46,40},{32,0x4e,40},{42,0x76,40},
+                            {62,0xc6,40},{64,0xce,41},{74,0xf6,41},{76,2,41}};
+    for (const auto& s:samples) for (int mode:{0,1,2}) {
+        prepare();
+        vic::mos6569r1=mode==1;
+        vic::mos8565=mode==2;
+        memory[0xdc01]=0;
+        storeAt(40,s.clock,0xdc03,16);
+        cpu.emulate(3);
+        assert(memory[0xd013]==s.x-(mode==2) && memory[0xd014]==s.y);
+        assert(bool(memory[0xd019]&8)==(mode!=1));
+    }
+    puts("PB4 passed: 21 PAL samples including raster and X wrap");
     for (int mode:{0,1,2}) {
         prepare();
         vic::mos6569r1=mode==1;
@@ -622,7 +808,7 @@ static void lightPenTests() {
         storeAt(100,24,0xdc03,16);
         assert(!(memory[0xd019]&8));
         cpu.emulate(3);
-        assert(memory[0xd013]==(mode==2 ? 47 : 48) && memory[0xd014]==100);
+        assert(memory[0xd013]==(mode==2 ? 45 : 46) && memory[0xd014]==100);
         assert(vic::irqPending()==(mode!=1));
         memory[0xd019]=9;
         uint8_t readAck[]={0xad,0x19,0xd0,0xa2,8,0x8e,0x19,0xd0};
@@ -669,6 +855,7 @@ static void lightPenTests() {
     assert(loadProgram("games/lightpen.prg"));
     for (int i=0;i<12;++i) completeFrame();
     auto field=[](int row,int col){return memory[1024+40*row+col];};
+    assert(field(7,20)=='4' && field(7,21)==(vic::mos8565 ? '5' : '6'));
     assert(field(7,24)=='2' && field(7,25)=='8');
     assert(field(7,29)==(vic::mos6569r1 ? '0' : '8'));
     assert(field(9,20)==4 && field(9,21)=='1' && field(9,29)=='8');
@@ -683,7 +870,89 @@ static void lightPenTests() {
 #endif
 }
 
+static void unstableOpcodes() {
+    // Run through the 6510 memory decoder, without DMA stalls. x64sc
+    // 3.9 uses $EF for XAA in these cases. Keep ntv64's documented
+    // $EE model, which also matches immediate LAX in both emulators.
+    for (int op : {0x8b,0xab}) for (int a : {0,1,16,17,255})
+        for (int x : {255,85}) for (int operand : {255,17,85}) {
+            prepare();
+            cpu.a=a;
+            cpu.x=x;
+            memory[0x2000]=op;
+            memory[0x2001]=operand;
+            assert(cpu.emulate(1)==2);
+            int expected=(a|0xee)&operand&(op==0x8b ? x : 255);
+            assert(cpu.a==expected && cpu.x==(op==0x8b ? x : expected));
+            assert(cpu.fZero==(expected==0) && cpu.fNegative==bool(expected&128));
+        }
+
+    // AHX (both forms), TAS, SHY and SHX. On a page crossing the
+    // masked value also drives the high byte of the write address.
+    for (int op : {0x93,0x9b,0x9c,0x9e,0x9f})
+        for (int low : {0,255}) for (int mask : {0xff,0x60,0x41}) {
+            prepare();
+            cpu.a=mask;
+            cpu.x=op==0x9c ? 1 : mask;
+            cpu.y=op==0x9c ? mask : 1;
+            memory[0x2000]=op;
+            memory[0x2001]=op==0x93 ? 2 : low;
+            memory[2]=low;
+            memory[3]=memory[0x2002]=0x60;
+            int offset=(low+1)&255, value=mask&0x61;
+            int target=low==255 ? value : 0x60;
+            for (int page : {0x40,0x41,0x60,0x61}) memory[page*256+offset]=0;
+            assert(cpu.emulate(1)==(op==0x93 ? 6 : 5));
+            for (int page : {0x40,0x41,0x60,0x61})
+                assert(memory[page*256+offset]==(page==target ? value : 0));
+            if (op==0x9b) assert(cpu.sp==mask);
+        }
+    puts("Unstable opcodes passed 60 immediate and 30 store cases");
+}
+
+static void timerInterrupts() {
+    // x64sc PAL, CIA1 one-shot with force load. CLI followed by NOPs.
+    // At IRQ entry the saved PC identifies the last completed NOP.
+    for (int latch=6;latch<30;++latch) {
+        prepare();
+        cia::chips[0]={};
+        auto& chip=cia::chips[0];
+        chip.write(4,latch);
+        chip.write(5,0);
+        chip.write(13,129);
+        memory[0x2000]=0x58;
+        cpu.sp=0xff;
+        chip.write(14,25);
+        for (int i=0;i<20 && cpu.sp==0xff;++i) cpu.emulate(1);
+        assert(cpu.sp==0xfc && memory[0x1ff]==0x20);
+        assert(memory[0x1fe]==1+(latch+3)/2);
+        assert(chip.read(13)==129);
+    }
+}
+
 int main() {
+    unstableOpcodes();
+    timerInterrupts();
+    // End a NOP on either side of the IRQ poll, including frame wrap.
+    for (unsigned row : {40u,0u}) for (unsigned age=0;age<=2;++age) {
+        prepare();
+        memory[0xd012]=row;
+        memory[0xd019]=0;
+        memory[0xd01a]=1;
+        cpu.fInterruptDisable=false;
+        vic::phase=(row ? row : 312)*63-2+age;
+        if (age==2) {
+            vic::phase-=2;
+            assert(cpu.emulate(1)==2);
+        }
+        assert(cpu.emulate(1)==2);
+        assert(vic::irqPending());
+        if (age<(row ? 2u : 3u)) assert(cpu.emulate(1)==2);
+        if (!row && !age) assert(cpu.emulate(1)==2);
+        assert(cpu.emulate(1)==7);
+    }
+    dmaDelay();
+    extendedColor();
     lightPenTests();
     reloadTests();
     revisionTests();

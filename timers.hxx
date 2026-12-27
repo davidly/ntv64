@@ -7,16 +7,26 @@ struct Timer {
     uint8_t control=0;
     bool toggle=true,pulse=false;
 
-    // A zero count underflows on the next input tick. Return the number of
-    // underflows so B can count even multiple A events in one instruction.
-    unsigned advance(unsigned ticks) {
+    unsigned hold=0;
+
+    // PHI2 countdown starts after the control write crosses the CIA's
+    // input stages. Underflow reloads the latch and holds it for one
+    // clock. Cascaded B counts discrete A events instead of PHI2 clocks.
+    // Return all underflows so B can count multiple A events in one instruction.
+    unsigned advance(unsigned ticks,bool cascade=false) {
         pulse=false;
         if (!(control&1)) return 0;
-        if (ticks<=count) {
+        if (!cascade && hold) {
+            if (ticks<=hold) { hold-=ticks; return 0; }
+            ticks-=hold;
+            hold=0;
+        }
+        unsigned first=count+unsigned(cascade || !count);
+        if (ticks<first) {
             count-=ticks;
             return 0;
         }
-        ticks-=count+1u;
+        ticks-=first;
         unsigned period=latch+1u;
         unsigned events=1;
         if (control&8) {
@@ -25,14 +35,19 @@ struct Timer {
             pulse=ticks==0;
         } else {
             events+=ticks/period;
-            count=latch-ticks%period;
-            pulse=count==latch;
+            unsigned rest=ticks%period;
+            pulse=rest==0;
+            hold=(!cascade && pulse && latch) ? 1 : 0;
+            count=latch-rest+unsigned(!cascade && rest!=0);
         }
         if (events&1) toggle=!toggle;
         return events;
     }
     void configure(uint8_t value) {
         if ((value&1) && !(control&1)) toggle=true;
+        if (!(value&1)) hold=0;
+        else if (value&16) hold=3;
+        else if (!(control&1)) hold=2;
         if (value&16) count=latch;
         control=value&~16;
     }
@@ -41,7 +56,8 @@ struct Timer {
 struct Chip {
     Timer timers[2];
     uint8_t mask=0,flags=0;
-    bool asserted=false,edge=false;
+    bool asserted=false,edge=false,late=false;
+    bool irqSampled() const { return asserted && !late; }
     void update() {
         if (!asserted && (flags&mask)) asserted=edge=true;
     }
@@ -53,13 +69,20 @@ struct Chip {
         unsigned mode=(b.control>>5)&3;
         unsigned ticks=mode==0 ? cycles : mode==1 ? 0 : events;
         if (events) flags|=1;
-        if (b.advance(ticks)) flags|=2;
+        unsigned eventsB=b.advance(ticks,mode>=2);
+        if (eventsB) flags|=2;
+        // A newly asserted IRQ on the last CPU clock missed the poll.
+        bool earlierA=(mask&1) && events && (events>1 || !a.pulse);
+        bool earlierB=(mask&2) && eventsB &&
+                      (eventsB>1 || !b.pulse || (mode>=2 && !a.pulse));
+        bool wasAsserted=asserted;
         update();
+        late=asserted && !wasAsserted && !earlierA && !earlierB;
     }
     uint8_t read(unsigned reg) {
         if (reg==13) {
             uint8_t status=flags|(asserted ? 128 : 0);
-            asserted=false;
+            asserted=late=false;
             flags=0;
             return status;
         }

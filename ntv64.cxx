@@ -391,6 +391,7 @@ static void reset() {
     vic::mos6569r1=model && !strcmp(model,"6569R1");
     vic::pen={};
     vic::phase=0;
+    vic::freshRaster=false;
     vic::displayLatched=false;
     vic::dma={};
     vic::pipe={};

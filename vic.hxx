@@ -32,17 +32,29 @@ struct LightPen {
         if (latched || !(edge || held || hit)) return;
         latched=true;
         if (row==311 && dot) return;
-        unsigned x=((404+8*dot)%504)/2+(mos8565 ? 1 : 2);
+        // PB4 has already advanced to the clock following the write.
+        // X counts pairs of dots. The 8565 samples one pair earlier.
+        unsigned x=((404+8*dot)%504)/2-(mos8565 ? 1 : 0);
         memory[0xd013]=held ? 0xd1 : hit ? aimX : x;
         memory[0xd014]=uint8_t(row);
         if (!mos6569r1 || held) memory[0xd019]|=8;
     }
 };
 inline LightPen pen;
+inline bool freshRaster=false;
 inline bool irqPending() { return memory[0xd019]&memory[0xd01a]&9; }
 inline unsigned untilSample() {
     constexpr unsigned sample=251*lineCycles;
     return phase<sample ? sample-phase : frameCycles-phase+sample;
+}
+// The 6510 polls IRQ on the penultimate instruction cycle. A raster
+// match arrives on clock one (clock two on line zero). Keep the raw
+// D019 latch visible and leave older or independent requests alone.
+inline bool irqSampled(unsigned cycles) {
+    if (!irqPending()) return false;
+    if (!freshRaster || (memory[0xd019]&memory[0xd01a]&8)) return true;
+    unsigned pos=(phase+cycles)%frameCycles;
+    return pos%lineCycles >= (pos<lineCycles ? 3u : 2u);
 }
 inline unsigned line(unsigned cycles) { return ((phase+cycles)%frameCycles)/lineCycles; }
 
@@ -213,13 +225,24 @@ inline Cell matrixCell(int cell) {
     return {source(screenBase())[cell],uint8_t(memory[0xd800+cell]&15)};
 }
 inline uint8_t graphicByte(Cell c,int cell,int row) {
+    // ECM forces graphics address bits 9 and 10 low, even in bitmap mode.
+    bool extended=memory[0xd011]&64;
     if (memory[0xd011]&32)
-        return *source((memory[0xd018]&8)*1024+8*cell+row);
-    return font()[8*c.code+row];
+        return *source((memory[0xd018]&8)*1024+8*(extended ? cell&0x33f : cell)+row);
+    return font()[8*(extended ? c.code&63 : c.code)+row];
 }
 inline int decode(Cell c,int bits,int bit) {
     auto v=memory+0xd000;
     bool bitmap=v[0x11]&32, multi=v[0x16]&16;
+    if (v[0x11]&64) {
+        // Invalid ECM combinations blank color output but retain the
+        // foreground mask for sprite priority and collision detection.
+        if (bitmap || multi) {
+            if (multi && (bitmap || (c.ink&8))) bit&=~1;
+            return (bits&(128>>bit)) ? foreground : 0;
+        }
+        return (bits&(128>>bit)) ? foreground|c.ink : v[0x21+(c.code>>6)]&15;
+    }
     if (multi && (bitmap || (c.ink&8))) {
         int pair=(bits>>(6-(bit&6)))&3;
         if (!bitmap) {
@@ -316,8 +339,10 @@ struct Pipeline {
     } shift[8];
     int spriteTime=0;
     bool vertical=true,closed=true;
-    bool display=false,started=false,bad=false;
-    int base=0,row=0;
+    bool display=false,started=false,bad=false,wake=false;
+    int base=0,row=7;
+    int skipped=0,unavailable=0;
+    uint8_t busInk=0;
     Cell cells[40]{};
     uint8_t graphics[40]{};
     int fetched=0,latched=0,current=-1,bit=8;
@@ -330,14 +355,48 @@ struct Pipeline {
     void finish(unsigned line) {
         verticalCompare(line); // second sample at cycle 63
         if (!line) base=0;
-        if (display && ++row==8) {
-            base=(base+40)&1023;
-            display=false;
+        // On clock 58, RC=7 transfers VC to VCBASE. A bad line
+        // can hold display active and wrap RC instead of going idle.
+        if (display && row==7) {
+            base=(base+40-skipped)&1023;
+            display=bad;
         }
-        fetched=latched=0;
+        if (display) row=(row+1)&7;
+        if (wake) display=true;
+        wake=false;
+        fetched=latched=skipped=unavailable=0;
         current=-1;
         bit=8;
         started=bad=false;
+    }
+    void scrollWrite(unsigned elapsed,uint8_t value,uint8_t nextOpcode) {
+        unsigned y=line(elapsed-1);
+        int clock=(phase+elapsed-1)%lineCycles+1;
+        if (clock==63 || y<48 || y>247 || !displayLatched) return;
+        bool was=!((y^memory[0xd011])&7), now=!((y^value)&7);
+        if (was==now) return;
+        // Even a single phase-one match starts the sequencer. If it
+        // goes away before clock 14, RC is not reset (line crunch).
+        if (clock<14 && was) display=true;
+        if (clock<12) return;
+        // A match after the RC test awakens the sequencer for the next
+        // line without clocking RC. Cycle 63 has no following sample.
+        if (clock>=58) {
+            if (now) wake=true;
+            return;
+        }
+        if (clock>=14) bad=now; // RC was already sampled in phase one of clock 14.
+        if (!now) return;
+        if (clock>=14) {
+            latched=std::min(40,clock-14);
+            // VSP: while idle, missed graphics accesses do not advance
+            // either the video counter or the matrix line index.
+            if (!display) skipped=latched;
+            display=true;
+        }
+        // BA must be low for three clocks before the VIC owns the bus.
+        unavailable=clock-11;
+        busInk=nextOpcode&15;
     }
     void fetch(unsigned line,int end) {
         // Sample the row counter reset at clock 14. A change to YSCROLL
@@ -354,12 +413,15 @@ struct Pipeline {
         // clock fetches the first graphics byte, 12 dots before output.
         if (bad)
             while (latched<40 && left+8*latched-20<end) {
-                cells[latched]=matrixCell((base+latched)&1023);
+                int index=latched-skipped;
+                cells[index]=latched<unavailable ? Cell{255,busInk}
+                                                  : matrixCell((base+index)&1023);
                 ++latched;
             }
         while (fetched<40 && left+8*fetched-12<end) {
-            graphics[fetched]=display ? graphicByte(cells[fetched],(base+fetched)&1023,row)
-                                      : *source((memory[0xd011]&64) ? 0x39ff : 0x3fff);
+            int index=fetched-skipped;
+            graphics[fetched]=display && index>=0 ? graphicByte(cells[index],(base+index)&1023,row)
+                                                  : *source((memory[0xd011]&64) ? 0x39ff : 0x3fff);
             ++fetched;
         }
     }
@@ -377,7 +439,7 @@ struct Pipeline {
         }
         int color=memory[0xd021]&15;
         if (!vertical && bit<8 && current>=0 && current<fetched)
-            color=decode(display ? cells[current] : Cell{},graphics[current],bit);
+            color=decode(display && current>=skipped ? cells[current-skipped] : Cell{},graphics[current],bit);
         if (bit<8) ++bit;
         return closed ? border|(memory[0xd020]&15) : color;
     }
@@ -482,7 +544,8 @@ inline void scanLine(unsigned line) {
     unsigned compare=memory[0xd012]+2*(memory[0xd011]&128);
     // Masking the IRQ line does not stop the raster match latch. The
     // KERNAL checks line 311 this way to select the PAL timer divisor.
-    if ((line+1)%312==compare) memory[0xd019]|=1;
+    freshRaster=(line+1)%312==compare && !(memory[0xd019]&1);
+    if (freshRaster) memory[0xd019]|=1;
 }
 
 // A store may cross a line during an instruction or a DMA stall.
@@ -523,7 +586,26 @@ inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
             memory[address]=15;
             beforeAccess(elapsed,1);
             memory[address]=old;
+        } else if (address==0xd021 && elapsed>1) {
+            // PAL 6569 background color reaches the graphics pipeline
+            // four dots earlier than the border color.
+            beforeAccess(elapsed-1,5);
         } else beforeAccess(elapsed,1);
+    } else if (address==0xd016) {
+        // Preserve the existing CSEL and mode comparisons. XSCROLL
+        // reaches the graphics sequencer four dots into the store.
+        auto old=memory[address];
+        if (elapsed && ((old^value)&7)) {
+            finishLines(elapsed-1);
+            unsigned row=line(elapsed-1);
+            unsigned beam=((phase+elapsed-1)%lineCycles)*8;
+            if ((old^value)&0xf8) {
+                paint(row,beam);
+                memory[address]=(value&0xf8)|(old&7);
+            }
+            paint(row,beam+4);
+            memory[address]=old;
+        } else beforeAccess(elapsed);
     } else if (address==0xd01c) {
         beforeAccess(elapsed,mos8565 ? 6 : 7);
         for (int i=0;i<8;++i) {
