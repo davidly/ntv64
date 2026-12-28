@@ -334,7 +334,7 @@ static void spriteFetchTests() {
 
 static void reloadTests() {
     for (int i=0;i<8;++i) {
-        int pointer=(456+16*i)%504;
+        int pointer=i<3 ? 452+16*i : -4+16*(i-3);
         for (int match:{14,15}) {
             prepare();
             auto& sh=vic::pipe.shift[i];
@@ -349,7 +349,12 @@ static void reloadTests() {
             sh.armed=true;
             sh.remaining=24;
             sh.bits=0x200000;
-            vic::pipe.spriteTime=pointer;
+            if (pointer<0) {
+                // Start sprite 3 on the preceding row and carry its held pixel.
+                vic::pipe.spriteTime=504+pointer;
+                vic::paint(99,504);
+            }
+            vic::pipe.spriteTime=std::max(0,pointer);
             vic::paint(100,pointer+10);
             assert(sh.remaining==21 && sh.index==2); // last dot held
             vic::paint(100,pointer+12);
@@ -361,6 +366,22 @@ static void reloadTests() {
             assert(sh.bits==(match==15 ? 0x02468a : 0x812345));
         }
     }
+    // Sprite 7 matches before its fetch, then moves to X=484.
+    // A second match must shift the new data on the same raster line.
+    prepare();
+    auto& sh=vic::pipe.shift[7];
+    sh.armed=true;
+    sh.bits=0x800000;
+    auto& row=vic::dma.lineData(100);
+    row.visible=128;
+    row.bytes[7][0]=0xc0;
+    memory[0xd010]=128;
+    memory[0xd00e]=414-256;
+    vic::paint(100,11);
+    assert(sh.index==2 && sh.remaining==23);
+    memory[0xd00e]=484-256;
+    vic::paint(100,81);
+    assert(sh.index==2 && sh.remaining==23 && sh.bits==0x800000);
     puts("Reload hold, stop, transfer and X restart passed for all eight sprites");
 }
 
@@ -987,6 +1008,26 @@ static void busReads() {
     assert(vic::floatingBus(11)==34);
     assert(vic::floatingBus(16)==56);
     assert(vic::floatingBus(56)==78);
+
+    // INC absolute,X reads the provisional address and then the
+    // operand. On an original CIA, consecutive ICR reads can see
+    // the source bit first and bit 7 alone on the next clock.
+    bool saved=cia::original;
+    prepare();
+    cia::original=true;
+    auto& chip=cia::chips[1];
+    chip.write(13,129);
+    chip.timers[0].control=9;
+    chip.timers[0].stages=3;
+    chip.timers[0].count=4;
+    cpu.x=0;
+    memory[0x2000]=0xfe;
+    memory[0x2001]=0x0d;
+    memory[0x2002]=0xdd;
+    assert(cpu.emulate(1)==7);
+    assert(chip.mask==1 && !chip.flags && !chip.edge);
+    assert(cpu.fNegative && !cpu.fZero);
+    cia::original=saved;
 
     for (int op:{0x91,0x99,0x9d}) {
         prepare();

@@ -19,7 +19,7 @@ pass 10000000 CIA/ciavarious/cia12.prg
 pass 10000000 CIA/ciavarious/cia13.prg
 pass 10000000 CIA/ciavarious/cia14.prg
 pass 6000000 CIA/dd0drw/dd0drw.prg
-open 100000000 CIA/dd0dtest/dd0dtest.prg
+pass 100000000 CIA/dd0dtest/dd0dtest.prg
 pass 9000000 CIA/mirrors/ciamirrors.prg
 pass 7000000 CIA/irqdelay/irqdelay.prg
 pass 7000000 CIA/irqdelay/irqdelay-oneshot.prg
@@ -57,6 +57,6 @@ pass 10000000 VICII/spritecollclear/bug2135.prg
 pass 9000000 VICII/spriterestart/spriterestart.prg
 pass 100000000 VICII/spritesteal/spritesteal.prg
 pass 32000000 VICII/spritevssprite/spritevssprite.prg
-open 6500000 VICII/spritex/demusinterruptus.prg
-open 10000000 VICII/spritex/testsuite.prg
+pass 6500000 VICII/spritex/demusinterruptus.prg
+pass 10000000 VICII/spritex/testsuite.prg
 pass 100000000 VICII/spritey/spritey.prg

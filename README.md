@@ -695,24 +695,23 @@ python3 tests/vice.py ../VICE-testprogs
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
-Only the test build intercepts writes to $D7FF. The default run checks
-57 passing cases. `--survey` also runs 3 known mismatches and reports
-them separately. A timeout, missing file, crash or regression fails the
-run. The optional `--model` test submits an empty prompt, waits for
+Only the test build intercepts writes to $D7FF. The default run checks all
+60 cases. A timeout, missing file, crash or mismatch fails the run.
+`--survey` also runs any probes marked open in the manifest.
+The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
 | --- | ---: | ---: |
 | EasyFlash banking | 1 | 0 |
-| CIA | 36 | 1 |
-| VIC-II | 20 | 2 |
+| CIA | 37 | 0 |
+| VIC-II | 22 | 0 |
 
 The exact cases and cycle budgets are in [tests/vice.txt](tests/vice.txt).
-The remaining failures are CIA2 interrupt register reads during NMI
-(`dd0dtest`) and two sprite collision tests in `VICII/spritex`
-(`demusinterruptus` and `testsuite`). The separate VICE
-EAPI test requires an injected flash programming library and is outside
-this set.
+These include consecutive CIA2 interrupt register reads during NMI,
+sprite reuse after DMA and collisions during sprite reload.
+The separate VICE EAPI test requires an injected flash programming
+library and is outside this set.
 
 ## RAM expansion
 

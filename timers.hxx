@@ -42,6 +42,7 @@ struct Chip {
     unsigned delay=0;
     bool deferNmi=false;
     bool readLast=false;
+    unsigned icrBit7Clocks=0;
     bool nmiReady() const { return edge && (!original || !delay); }
     bool irqSampled() const { return asserted && !delay; }
     void update() {
@@ -50,6 +51,8 @@ struct Chip {
     void advance(unsigned cycles) {
         auto& a=timers[0];auto& b=timers[1];
         if (!cycles) return;
+        deferNmi=false;
+        icrBit7Clocks=icrBit7Clocks>cycles ? icrBit7Clocks-cycles : 0;
         // Skip quiet clocks when B is idle and A cannot reach zero.
         if (!b.stages && !b.load && !(b.control&1) && !a.load &&
             ((!a.stages && !(a.control&1)) ||
@@ -76,6 +79,11 @@ struct Chip {
         if (reg==13) {
             readLast=true;
             uint8_t status=flags|(asserted && delay<2 ? 128 : 0);
+            // An original 6526 clears the sources before the delayed
+            // interrupt bit. A second read one clock later can see $80.
+            if (icrBit7Clocks==1) status|=128;
+            icrBit7Clocks=(original && delay) ? 2:0;
+            if (original && delay==1) deferNmi=true;
             if (delay==2) edge=false;
             asserted=false;
             delay=0;
@@ -89,6 +97,12 @@ struct Chip {
         if (reg==13) {
             if (value&128) mask|=value&31;
             else mask&=~value;
+            // Masking on the underflow clock can still cancel a pending
+            // interrupt. Once asserted, only an ICR read clears it.
+            if (original && delay==2 && !(mask&flags)) {
+                edge=asserted=false;
+                delay=0;
+            }
             update();
         } else if (reg>=14) timers[reg-14].configure(value);
         else {

@@ -484,13 +484,15 @@ inline void paint(unsigned line,int limit) {
         if (!next && !sh.armed && !sh.remaining) continue;
         int raw=reg[2*i]+((reg[0x10]&mask)?256:0);
         int target=raw>=504 ? -1 : raw<404 ? raw+100 : raw-404;
-        int pointerTime=(57*8+16*i)%504;
+        // Sprite X comparison starts four dots before the CPU clock
+        // used for the DMA fetch. Sprite 3 wraps across the line boundary.
+        int pointerTime=(57*8-4+16*i)%504;
         int t=first;
         while (t<limit) {
             // PAL dot offsets follow VICE viciisc/vicii-draw-cycle.c.
             // Hold the last pixel during DMA, stop the old stream, then
             // transfer all three fetched bytes before reopening X compare.
-            int slot=t-pointerTime;
+            int slot=(t+504-pointerTime)%504;
             bool halted=slot>=3 && slot<15;
             if (t==57*8+4) sh.armed=next;
             if (slot==10) sh.remaining=0;
@@ -500,14 +502,16 @@ inline void paint(unsigned line,int limit) {
                     (uint32_t(bytes[0])<<16)|(bytes[1]<<8)|bytes[2] : 0;
             }
             if (!halted && sh.armed && !sh.remaining && t==target) {
-                sh.armed=sh.held=sh.second=false;
+                // X can match again after DMA refills the shifter.
+                sh.held=sh.second=false;
                 sh.remaining=24;
             }
             if (!sh.remaining) {
                 int event=limit;
                 if (sh.armed && target>t) event=std::min(event,target);
                 if (t<460) event=std::min(event,460);
-                if (slot<12) event=std::min(event,pointerTime+12);
+                int reload=(pointerTime+12)%504;
+                if (t<reload) event=std::min(event,reload);
                 t=event;
                 continue;
             }

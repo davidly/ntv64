@@ -473,9 +473,10 @@ static inline void tick(unsigned& elapsed,unsigned count,unsigned mask=0) {
 
 // NMOS indexed STA reads the provisional address even without a carry.
 // On I/O pages this can acknowledge an interrupt before the final write.
-static uint16_t indexed_store(uint16_t base,uint8_t index,unsigned cycles) {
+static uint16_t indexed_store(uint16_t base,uint8_t index,unsigned& cycles) {
     uint16_t target=base+index;
-    (void)readByte((base&0xff00)|(target&255),cycles-1);
+    (void)readByte((base&0xff00)|(target&255),cycles);
+    tick(cycles,1,1);
     return target;
 }
 
@@ -709,8 +710,11 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
         // Stop before a drive bus access whose last cycle is still
         // in the future. Carry unused clocks to the next IEC boundary.
         if (drive::running && cycles+ins_6502[op].cycles>maxcycles) break;
-        // Timer data accesses take effect on the final instruction cycle.
-        tick(cycles,ins_6502[op].cycles,writes[op]);
+        // Stop at the first data read for indexed STA and absolute
+        // INC/DEC. Each subsequent bus access can affect CIA interrupts.
+        if ((op&0xcf)==0xce) tick(cycles,4);
+        else if (op==0x91 || op==0x99 || op==0x9d) tick(cycles,ins_6502[op].cycles-1);
+        else tick(cycles,ins_6502[op].cycles,writes[op]);
 
         switch( op )  // switch on fixed opcodes to use a jump table
         {
@@ -896,15 +900,24 @@ _ld0_complete:  /* load from page 0 */
             case 0xc0: { op_cmp( y, get_byte(pc+1) ); break; } // cpy #d8
             case 0xc4: { op_cmp( y, get_byte(get_byte(pc+1)) ); break; } // cpy a8
             case 0xc6 : case 0xe6: { address = get_byte( cpu.pc + 1 ); goto _crement_complete; }         /* inc/dec a8 */
-            case 0xce : case 0xee: { address = get_word(cpu.pc + 1,cycles); goto _crement_complete; }         /* inc/dec a16 */
-            case 0xd6 : case 0xf6: { address = (uint8_t) ( cpu.x + get_byte( cpu.pc + 1 ) ); goto _crement_complete; } /* inc/dec a8, x */
-            case 0xde : case 0xfe:                                                                       /* inc/dec a16, x */
+            case 0xd6 : case 0xf6: { address = uint8_t(cpu.x+get_byte(pc+1)); goto _crement_complete; }
+            case 0xce : case 0xee: // INC/DEC absolute
+            case 0xde : case 0xfe: // INC/DEC absolute,X
             {
-                address = cpu.x + get_word(cpu.pc + 1,cycles);
+                address=get_word(pc+1,cycles);
+                if (op&16) {
+                    uint16_t base=address;
+                    address+=cpu.x;
+                    (void)get_byte((base&0xff00)|(address&255));
+                    tick(cycles,1);
+                }
 _crement_complete:
-                // NMOS read-modify-write first writes the old value (IRQ acknowledge).
                 val=get_byte(address);
-                if (!drive::running && address==0xd019 && banking::io()) set_byte(address,val,cycles);
+                if (op&8) {
+                    tick(cycles,1,1);
+                    set_byte(address,val,cycles);
+                    tick(cycles,1,1);
+                }
                 val=val+(op>=0xe6 ? 1 : -1);
                 set_byte(address,val,cycles);
                 set_nz(val);
