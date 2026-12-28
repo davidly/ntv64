@@ -13,3 +13,5 @@ cl %flags% /I"%SDL2_DIR%\include" ntv64.cxx mos6502.cxx /Fe:ntv64.exe /link /LIB
 cl %flags% /DMONITOR /I"%SDL2_DIR%\include" ntv64.cxx mos6502.cxx /Fe:monitor\monitor.exe /link /LIBPATH:"%SDL2_DIR%\lib\%arch%" SDL2.lib || exit /b 1
 copy /y "%SDL2_DIR%\lib\%arch%\SDL2.dll" . >nul || exit /b 1
 copy /y SDL2.dll monitor\ >nul || exit /b 1
+cl %flags% /I"%SDL2_DIR%\include" launcher\launcher.cxx /Fe:launcher\launcher.exe /link /LIBPATH:"%SDL2_DIR%\lib\%arch%" SDL2.lib || exit /b 1
+copy /y SDL2.dll launcher\ >nul || exit /b 1

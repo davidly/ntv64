@@ -77,6 +77,21 @@ LED indicates the monitor is running. Green follows the actual 1541
 VIA LED bit in full drive mode, including drive error flashes. Host-side
 disk shortcuts do not operate that LED.
 
+## Boot to the game library
+
+Run `./pi/launcher` to browse the local games with either GPIO joystick or
+the keyboard. Move up or down, page left or right, and press Fire to play.
+The launcher releases the pins and display while the monitor runs.
+**In a launched game, the physical reset button returns to the library**
+instead of resetting the machine. Use Ctrl+R to reset in place. F8 also
+returns to the list. Save first. The three-second shutdown hold works in
+both the library and a launched game when running under the boot service.
+
+After checking the wiring and SSH access, run `bash pi/install.sh --boot-launcher`
+to enable this menu at the next boot. To preview the unit without changing
+boot settings, use `bash pi/install.sh --unit launcher`. The normal
+`--boot` option switches back to BASIC. Stop the service before rebuilding.
+
 ## Boot directly to BASIC
 
 Verify SSH access first. The following installs and enables the service

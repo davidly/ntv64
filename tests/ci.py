@@ -8,12 +8,13 @@ import shutil
 import subprocess
 import sys
 
-from support import add_jobs, workers, device, frontends, root, run, windows, workspace
+from support import add_jobs, workers, build, device, frontends, root, run, windows, workspace
 
 
 def copy_sources():
     for pattern in ('*.cxx', '*.hxx', 'm.*', 'build-roms.py', 'monitor/*.hxx',
-                    'monitor/m.sh', 'tests/*.hxx', 'tests/*.cxx'):
+                    'monitor/m.sh', 'launcher/*.hxx', 'launcher/*.cxx',
+                    'tests/*.hxx', 'tests/*.cxx'):
         for src in root.glob(pattern):
             if src.name == 'roms.hxx':
                 continue
@@ -70,6 +71,12 @@ def check(jobs):
 
 def check_frontends(tree):
     frontends(tree)
+    if windows:
+        run(tree / 'launcher/launcher.exe', '--smoke', cwd=tree)
+    else:
+        with workspace() as tmp:
+            launcher = build(tmp, 'launcher', 'launcher/launcher.cxx', tree=tree, sdl=True)
+            run(launcher, '--smoke', cwd=tree)
     command = tree / ('ntv64.exe' if windows else 'ntv64')
     run(command, '--help', cwd=tree)
     output = subprocess.check_output([command], input='ab42\n', text=True, timeout=10)

@@ -111,6 +111,7 @@ static std::string driveTitle;
 static std::string windowTitle() {
     std::string title=vic::ntsc ? "Commodore 64 - NTSC" : "Commodore 64 - PAL";
     if (directKeyboard) title+=" - Keyboard matrix (F12)";
+    if (std::getenv("NTV64_MENU")) title+=" - F8 Library";
     return title+driveTitle;
 }
 
@@ -345,6 +346,20 @@ int main(int argc,char **argv) {
     reset();
     if (bench) return benchmark(analog);
     if (argc>=2 && !smoke && !loadProgram(argv[1],argc==3 ? argv[2] : nullptr)) return 1;
+    // Only the game launcher supplies this per-process input profile.
+    const char *profile=smoke ? nullptr : std::getenv("NTV64_MENU");
+    bool serial=profile && !strncmp(profile,"serial-",7);
+    if (serial) {
+        profile+=7;
+        typeText("LOAD\"*\",8,1\n");
+    }
+    auto applyProfile=[&] {
+        if (!profile) return;
+        directKeyboard=!strcmp(profile,"matrix");
+        if (!strcmp(profile,"text")) joystickMode=false;
+        if (!strcmp(profile,"joy")) joystickMode=true;
+    };
+    if (!serial) applyProfile();
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO)) {fprintf(stderr,"%s\n",SDL_GetError()); return 1;}
     atexit(SDL_Quit);
@@ -390,7 +405,9 @@ int main(int argc,char **argv) {
     unsigned changed=0;
     while (true) {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) if (!handle(e,w)) {
+        while (SDL_PollEvent(&e)) {
+            if (profile && e.type==SDL_KEYDOWN && e.key.keysym.sym==SDLK_F8) return 0;
+            if (handle(e,w)) continue;
 #if defined(TEST_SNAKE) || defined(TEST_T2048) || defined(TEST_ROCKET) || defined(TEST_SHOOTER) || defined(TEST_SCROLL) || defined(TEST_QUEEN)
             return 1;
 #else
@@ -408,7 +425,10 @@ int main(int argc,char **argv) {
             }
             auto action=controls.update(bits,SDL_GetTicks(),swapPorts,busy,physicalJoystick);
             if (action==panel::Action::shutdown) return panel::shutdownExit;
-            if (action==panel::Action::reset) resetMonitor(w);
+            if (action==panel::Action::reset) {
+                if (profile) return 0;
+                resetMonitor(w);
+            }
         }
 #endif
         if (showedKeyboard!=directKeyboard) {
@@ -417,7 +437,13 @@ int main(int argc,char **argv) {
         }
         if (!waiting || !keys.empty() || interrupt) {
             runSlice();
-            if (waiting && joystickMode) {
+            if (waiting && serial) {
+                // A G64 needs a real serial LOAD. Wait for the editor
+                // before queuing RUN so loading cannot consume the keys.
+                serial=false;
+                typeText("RUN\n");
+                applyProfile();
+            } else if (waiting && joystickMode) {
                 joystickMode=false;
                 releaseKeys();
             }

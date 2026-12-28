@@ -30,3 +30,5 @@ __pycache__/
 .env*
 /pi/diagnostic
 /pi/monitor
+/launcher/launcher
+/pi/launcher

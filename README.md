@@ -44,6 +44,56 @@ dedication. Upstream game notices in `games/` are retained for reference.
 Only obtain and use external files you have permission to use.
 The optional game tests and download scripts are separate from CI.
 
+## Game launcher
+
+Use the SDL launcher to browse local games in the original C64 character
+set. Supply the ROMs above first. On macOS or Linux run the following from
+the repository root. The build also refreshes the monitor.
+
+```sh
+bash launcher/m.sh
+./launcher/launcher
+```
+
+On Windows use the developer prompt and SDL2 setup under
+[Build and test](#build-and-test), then run `m.bat` and
+`launcher\launcher.exe`. For Raspberry Pi GPIO joysticks use
+`bash pi/build.sh` and `./pi/launcher`. See the [Pi guide](pi/README.md)
+for wiring and optional boot straight to the library.
+
+| Action | Keyboard | Joystick |
+| --- | --- | --- |
+| Move | Up / Down | Up / Down |
+| Page | Left / Right or Page Up / Page Down | Left / Right |
+| First / last | Home / End | |
+| Jump to next matching title | Letter or digit | |
+| Play | Enter or Space | Fire |
+| Return from a game | F8 or close the monitor | Pi reset button |
+| Rescan / quit library | F5 / Esc | |
+
+Either Pi port works. The menu also accepts SDL joysticks with a hat or
+the first two axes and button zero. In-game controls remain the monitor's
+keyboard and Pi GPIO mappings. Release Fire before selecting again. Save
+your progress before leaving a game. Returning closes the emulated machine.
+
+The default library scans `games/` and `games/extras/` relative to the
+installation. The launcher does not download games. Add your own PRG,
+D64, G64, CRT or BAS files, or use [the game test setup](#additional-game-tests).
+Pass a directory to scan it and its extras subdirectory instead.
+Use `./launcher/launcher --list` to inspect resolved entries and settings.
+The default view hides known test fixtures. Save overlays are always hidden.
+
+The launcher recognizes the documented filenames, selects a disk entry,
+chooses host loading or full 1541 emulation and sets the initial keyboard
+mode. For example, Laser Invaders loads its named PRG, Terminal Walker
+uses the drive CPU and The Queen's Footsteps starts in text mode.
+The supplied games.d64 compilation has seven separate choices. Unknown
+D64s default to the first PRG and the 1541. G64s use serial LOAD and RUN.
+For unusual disks with a different boot command, use the monitor directly.
+Video detection and explicit VIC overrides work as in the monitor.
+Some games change controls during play. Use F9 for joystick mode and F12
+for direct keyboard scanning as needed.
+
 ## Run
 
 From the project root, start either frontend.

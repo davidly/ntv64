@@ -3,17 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 user=$(id -un)
+app=monitor
+if [[ ${1:-} == --boot-launcher || ( ${1:-} == --unit && ${2:-} == launcher ) ]]; then app=launcher; fi
 unit() {
     if [[ ! $root =~ ^/[a-zA-Z0-9_./-]+$ || ! $user =~ ^[a-zA-Z0-9_.-]+$ ]]; then
         echo "Use a checkout path and account name without spaces or special characters." >&2
         exit 1
     fi
-    sed -e "s|@ROOT@|$root|g" -e "s|@USER@|$user|g" pi/ntv64.service.in
+    sed -e "s|/pi/monitor$|/pi/$app|" -e "s|@ROOT@|$root|g" -e "s|@USER@|$user|g" pi/ntv64.service.in
 }
 case ${1:-} in
     --unit) unit; exit 0 ;;
-    --boot|--disable|--diagnostic|'') ;;
-    *) echo "Usage: bash pi/install.sh [--diagnostic|--boot|--disable|--unit]" >&2; exit 2 ;;
+    --boot|--boot-launcher|--disable|--diagnostic|'') ;;
+    *) echo "Usage: bash pi/install.sh [--diagnostic|--boot|--boot-launcher|--disable|--unit]" >&2; exit 2 ;;
 esac
 if (( EUID==0 )); then echo "Run as your Pi login user, without sudo." >&2; exit 1; fi
 if ! grep -aq 'Raspberry Pi Zero 2 W' /proc/device-tree/model; then
@@ -34,8 +36,8 @@ if [[ ${1:-} == --diagnostic ]]; then
     exit 0
 fi
 bash pi/build.sh
-if [[ ${1:-} != --boot ]]; then
-    echo "Built pi/monitor and pi/diagnostic. No boot settings changed."
+if [[ ${1:-} != --boot && ${1:-} != --boot-launcher ]]; then
+    echo "Built pi/monitor, pi/launcher and pi/diagnostic. No boot settings changed."
     exit 0
 fi
 for group in video render audio input gpio; do
