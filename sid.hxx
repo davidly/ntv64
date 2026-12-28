@@ -89,12 +89,17 @@ private:
         uint8_t env=0;
         enum {attack, decay, release} state=release;
 
-        void envelope(const uint8_t *r) {
+        unsigned period(const uint8_t *r) const {
             static constexpr unsigned periods[]={
                 9,32,63,95,149,220,267,313,392,977,1954,3126,3907,11720,19532,31251
             };
             // A rising gate selects decay for one clock before attack.
             int rate=gateRise ? r[5]&15 : state==attack ? r[5]>>4 : (state==decay ? r[5]&15 : r[6]&15);
+            return periods[rate];
+        }
+
+        void envelope(const uint8_t *r) {
+            unsigned target=period(r);
             // A rate match starts a four-clock pipeline. The direction
             // latches one clock later, so a falling gate can still reverse
             // the step. Divided decay/release adds a clock before this.
@@ -118,7 +123,7 @@ private:
             }
             // Missing a comparison delays the next step until the
             // 15-bit rate counter wraps through its 32767 states.
-            if (++timer!=periods[rate]) {
+            if (++timer!=target) {
                 if (timer==32767) timer=0;
                 return;
             }
@@ -130,6 +135,69 @@ private:
                 divider=0;
                 if (!frozen) pending=divisor==1?4:5;
             }
+        }
+
+        void shiftNoise() {
+            noise=((noise<<1)|(((noise>>22)^(noise>>17))&1))&0x7fffff;
+        }
+
+        // Skip only clocks on which the rate counter is the sole change.
+        // Run gate transitions, comparisons and pending steps in clock order.
+        void advanceEnvelope(const uint8_t *r,unsigned clocks) {
+            // At rate zero a sample spans multiple nine-clock periods.
+            // With a steady sustain or a frozen release, only the last
+            // comparison can leave a step in the four-clock pipeline.
+            if (clocks>=9 && timer<9 && !gateRise && divisor==1 && !divider &&
+                !rising && period(r)==9 && state!=attack &&
+                ((frozen && !pending) ||
+                 (!frozen && state==decay && env && env==(r[6]>>4)*17))) {
+                timer=(timer+clocks%9)%9;
+                pending=!frozen && timer<4 ? 4-timer : 0;
+                return;
+            }
+            while (clocks) {
+                if (!pending && !gateRise) {
+                    unsigned target=period(r);
+                    unsigned distance=target+(target<=timer ? 32767 : 0)-timer;
+                    if (clocks<distance) {
+                        timer+=clocks;
+                        if (timer>=32767) timer-=32767;
+                        return;
+                    }
+                    timer=target-1;
+                    clocks-=distance-1;
+                }
+                envelope(r);
+                --clocks;
+            }
+        }
+
+        // At least two clocks, with no sync or waveform feedback.
+        void independentClocks(const uint8_t *r,unsigned clocks) {
+            advanceEnvelope(r,clocks);
+            hold=hold>clocks ? hold-clocks : 0;
+            if (r[4]&8) {
+                if (resetNoise && resetNoise<=clocks) noise=0x7fffff;
+                resetNoise=resetNoise>clocks ? resetNoise-clocks : 0;
+                pulse=nextPulse=4095;
+                return;
+            }
+            unsigned freq=r[0]+(r[1]<<8);
+            // Offset bit 19 so each rising edge wraps a 20-bit counter.
+            // Only edges through clock N-2 have reached the LFSR by N.
+            unsigned start=(phase+0x80000)&0xfffff;
+            if (noiseDelay && start+freq*noiseDelay<0x100000) shiftNoise();
+            uint64_t shifts=(start+uint64_t(freq)*(clocks-2))>>20;
+            while (shifts--) shiftNoise();
+
+            // Pulse output trails its comparator by one clock.
+            phase=(phase+freq*(clocks-1))&0xffffff;
+            comparePulse(r);
+            pulse=nextPulse;
+            phase=(phase+freq)&0xffffff;
+            comparePulse(r);
+            unsigned end=(phase+0x80000)&0xfffff;
+            noiseDelay=end<freq ? 2 : end<2*freq ? 1 : 0;
         }
 
         bool step(const uint8_t *r) {
@@ -145,7 +213,7 @@ private:
             // A rising accumulator bit 19 clocks the noise LFSR two cycles later.
             if (rising&0x080000) noiseDelay=2;
             else if (noiseDelay && !--noiseDelay)
-                noise=((noise<<1)|(((noise>>22)^(noise>>17))&1))&0x7fffff;
+                shiftNoise();
             return rising&0x800000;
         }
 
@@ -256,19 +324,9 @@ public:
             int c=reg[i*7+4];
             if ((c&2) || feedback(c)) independent=false;
         }
-        // Between register accesses and samples, unsynchronized voices
-        // can run separately. Keep every envelope and oscillator clock.
-        // Only the last two pulse comparisons survive the one-clock delay.
+        // No intermediate output is observed between samples or writes.
         if (independent) {
-            for (int i=0;i<3;++i) {
-                auto& v=voice[i];
-                auto r=reg+7*i;
-                for (unsigned n=1;n<cycles;++n) v.step(r);
-                v.comparePulse(r);
-                v.pulse=v.nextPulse;
-                v.step(r);
-                v.comparePulse(r);
-            }
+            for (int i=0;i<3;++i) voice[i].independentClocks(reg+7*i,cycles);
             return;
         }
         while (cycles--) {

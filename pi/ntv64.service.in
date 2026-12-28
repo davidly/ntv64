@@ -1,0 +1,28 @@
+[Unit]
+Description=ntv64 Commodore 64 monitor
+After=systemd-user-sessions.service sound.target
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+RequiresMountsFor=@ROOT@
+
+[Service]
+User=@USER@
+SupplementaryGroups=video render audio input gpio
+WorkingDirectory=@ROOT@
+Environment=SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa NTV64_1541=1 NTV64_FULLSCREEN=1
+EnvironmentFile=-/etc/default/ntv64
+ExecStart=@ROOT@/pi/monitor
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardOutput=journal
+StandardError=journal
+SuccessExitStatus=42
+# Only the explicit shutdown request powers off. Normal quit, signals
+# and startup failures must leave Linux running for recovery over SSH.
+ExecStopPost=+/bin/sh -c 'if [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 42 ]; then /usr/bin/systemctl --no-block poweroff; fi'
+
+[Install]
+WantedBy=multi-user.target

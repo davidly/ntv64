@@ -168,6 +168,53 @@ static void compareBatches() {
         assert(batched.envelope3()==single.envelope3());
         assert(batched.output()==single.output());
     }
+    // Cross many noise shifts, the TEST reset and rate counter wrap,
+    // then expose the delayed edges one clock at a time.
+    for (int base:{0,7,14}) {
+        batched.write(base+4,0);
+        single.write(base+4,0);
+    }
+    for (int i=0;i<100;++i) {
+        for (int address=14;address<21;++address) {
+            uint8_t value=address==18 ? (i%5==0 ? 0x89 : 0x80|(i&1)) : random();
+            batched.write(address,value);
+            single.write(address,value);
+        }
+        unsigned clocks=32766+i%5;
+        batched.advance(clocks);
+        for (unsigned j=0;j<clocks;++j) single.advance(1);
+        for (int j=0;j<32;++j) {
+            assert(batched.oscillator3()==single.oscillator3());
+            assert(batched.envelope3()==single.envelope3());
+            assert(batched.output()==single.output());
+            batched.advance(1);
+            single.advance(1);
+        }
+    }
+    // A sustain change can expose a step left in any of the four
+    // pipeline stages by a rate-zero batch. Check every timer phase.
+    for (int phase=0;phase<9;++phase) {
+        Mos6581 fast,ref;
+        auto writeBoth=[&](int address,uint8_t value) {
+            fast.write(address,value);
+            ref.write(address,value);
+        };
+        auto compare=[&](int n) {
+            fast.advance(n);
+            while (n--) ref.advance(1);
+            assert(fast.envelope3()==ref.envelope3());
+        };
+        compare(100+phase);
+        writeBoth(20,0xf0);
+        writeBoth(18,0x21);
+        compare(2500);
+        assert(fast.envelope3()==255);
+        compare(43);
+        writeBoth(20,0xe0);
+        for (int i=0;i<24;++i) compare(1);
+        writeBoth(18,0x20);
+        for (int i=0;i<24;++i) compare(1);
+    }
     puts("SID batches matched single clocks across 200000 register writes");
 }
 

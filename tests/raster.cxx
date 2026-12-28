@@ -1669,7 +1669,11 @@ static void cellRendering() {
         initial.graphics[i]=uint8_t(i*37);
         initial.cells[i]={uint8_t(i*43),uint8_t(i%16)};
     }
+    for (int state=0;state<4;++state)
     for (int mode:{0,32}) for (int scroll=0;scroll<16;++scroll) {
+        initial.vertical=state&1;
+        initial.display=!(state&2);
+        initial.closed=true;
         memory[0xd011]=0x1b|mode;
         memory[0xd016]=scroll;
         for (int split=0;split<=vic::width;++split) {

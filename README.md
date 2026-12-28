@@ -23,6 +23,12 @@ Shift Lock stays on until clicked again. In games and F12 matrix mode,
 hold the mouse button to hold a switch. You can still use the physical
 keyboard. Losing focus releases all keys.
 
+## Raspberry Pi Zero 2 W
+
+The optional [Pi build and wiring guide](pi/README.md) covers two physical
+joysticks, reset and shutdown buttons, monitor and 1541 LEDs, a standalone
+diagnostic and booting directly to BASIC. Standard builds do not claim GPIO.
+
 ## Before you build
 
 This source repository contains no Commodore firmware, game binaries,

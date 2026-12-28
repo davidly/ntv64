@@ -12,15 +12,16 @@ namespace vic {
 // Raster position in system clocks including CPU stalls. Sprite zero
 // starts on cycle 58 on PAL and cycle 59 on the 65-cycle NTSC chip.
 inline bool ntsc=false;
-inline unsigned lineCycles=63,frameLines=312,frameCycles=19656;
+constexpr unsigned palCycles=63,ntscCycles=65,palLines=312,ntscLines=263;
+inline unsigned lineCycles=palCycles,frameLines=palLines,frameCycles=palCycles*palLines;
 inline unsigned spriteStart=57,earlySlots=10;
 inline int lineDots=504;
 inline void setTiming(bool useNTSC) {
     ntsc=useNTSC;
     machine::clockHz=ntsc ? 1022727 : 985248;
     machine::mainsHz=ntsc ? 60 : 50;
-    lineCycles=ntsc ? 65 : 63;
-    frameLines=ntsc ? 263 : 312;
+    lineCycles=ntsc ? ntscCycles : palCycles;
+    frameLines=ntsc ? ntscLines : palLines;
     frameCycles=frameLines*lineCycles;
     lineDots=8*lineCycles;
     spriteStart=ntsc ? 58 : 57;
@@ -208,8 +209,12 @@ inline unsigned stalledClocks=0,spriteClocks=0;
 // Bit zero of writes is the first clock of this instruction. A pending
 // write can complete during a BA warning but never while AEC is low.
 inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
-    unsigned pos=(phase+elapsed)%frameCycles;
-    unsigned row=pos/lineCycles, dot=pos%lineCycles;
+    // Divide by constants so ARM cores without integer division avoid
+    // two runtime library calls per instruction. Preserve frame wrap.
+    unsigned pos=phase+elapsed;
+    if (pos>=frameCycles) pos=ntsc ? pos%(ntscCycles*ntscLines) : pos%(palCycles*palLines);
+    unsigned row=ntsc ? pos/ntscCycles : pos/palCycles;
+    unsigned dot=pos-row*lineCycles;
     unsigned delay=0;
     while (count) {
         if ((!row && dot==1) || pen.pulse || pen.aim>=0) pen.clock(row,dot);
@@ -249,7 +254,7 @@ inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
         }
         if (++dot==lineCycles) {
             dot=0;
-            row=(row+1)%frameLines;
+            if (++row==frameLines) row=0;
         }
     }
 #ifdef TEST_SCROLL
@@ -525,6 +530,32 @@ struct Pipeline {
     // those edges a complete high-resolution cell has just two colors.
     void render(unsigned line,uint8_t *out,int x,int end) {
         int h=memory[0xd016],v=memory[0xd011];
+        if (x>=end) return;
+        // A closed vertical border cannot reopen within this span. Only
+        // the last shifter load and the dots since it remain observable.
+        if (closed && vertical) {
+            int origin=left+(h&7);
+            int bitStart=x;
+            int last=std::min(end-1,left+319);
+            int load=last-((last-origin)&7);
+            if (load>=origin && load>=x) {
+                current=(load-origin)/8;
+                bit=0;
+                bitStart=load;
+                if (display) bitmapBackground=current>=skipped ? cells[current-skipped].code&15 : 0;
+            }
+            bit=std::min(8,bit+end-bitStart);
+            std::fill(out+x,out+end,border|(memory[0xd020]&15));
+            return;
+        }
+        // Outside the matrix there are no shifter loads. Leave both
+        // horizontal border comparisons to pixel(), including dot 320.
+        if (closed && x<left) {
+            int stop=std::min(end,left);
+            std::fill(out+x,out+stop,border|(memory[0xd020]&15));
+            bit=std::min(8,bit+stop-x);
+            x=stop;
+        }
         if (display && !(v&64) && !(h&16) && end-x>=8) {
             int origin=left+(h&7);
             int first=std::max({1,skipped,(x-origin+7)/8});
@@ -548,6 +579,13 @@ struct Pipeline {
                     bit=8;
                 }
             }
+        }
+        int stop=std::min(end,left+321);
+        for (;x<stop;++x) out[x]=pixel(line,x-left);
+        if (closed && x<end) {
+            std::fill(out+x,out+end,border|(memory[0xd020]&15));
+            bit=std::min(8,bit+end-x);
+            return;
         }
         for (;x<end;++x) out[x]=pixel(line,x-left);
     }
@@ -610,7 +648,9 @@ inline void paint(unsigned line,int limit) {
             // Hold the last pixel during DMA, stop the old stream, then
             // transfer all three fetched bytes before reopening X compare.
             if (repeated && t>raw+100) target=raw+108;
-            int slot=(t+lineDots-pointerTime)%lineDots;
+            int slot=t-pointerTime;
+            if (slot<0) slot+=lineDots;
+            else if (slot>=lineDots) slot-=lineDots;
             bool halted=slot>=3 && slot<15;
             if (t==arm) {
                 sh.armed=next;

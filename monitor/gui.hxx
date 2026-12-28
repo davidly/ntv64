@@ -1,4 +1,7 @@
 #include <SDL.h>
+#ifdef NTV64_PI
+#include "../pi/gpio.hxx"
+#endif
 #include <array>
 #include <memory>
 #include "tv.hxx"
@@ -27,10 +30,18 @@ static void raster(bool blink) {
     if (vic::frames && !waiting) {
         auto& picture=vic::picture();
         auto& sprites=vic::completed();
-        for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
-            int pos=y*width+x, bg=picture[pos];
-            int dot=sprites[pos];
-            pixels[pos]=colors[dot && !(bg&vic::border) ? dot-1 : bg&15];
+        // Most groups contain no sprite pixels. Check eight at once
+        // before resolving individual border and sprite priorities.
+        static_assert(width%8==0);
+        for (int pos=0;pos<width*height;pos+=8) {
+            uint64_t dots;
+            std::memcpy(&dots,&sprites[pos],sizeof dots);
+            if (!dots) {
+                for (int i=0;i<8;++i) pixels[pos+i]=colors[picture[pos+i]&15];
+            } else for (int i=0;i<8;++i) {
+                int bg=picture[pos+i],dot=sprites[pos+i];
+                pixels[pos+i]=colors[dot && !(bg&vic::border) ? dot-1 : bg&15];
+            }
         }
         return;
     }
@@ -101,6 +112,13 @@ static std::string windowTitle() {
     std::string title=vic::ntsc ? "Commodore 64 - NTSC" : "Commodore 64 - PAL";
     if (directKeyboard) title+=" - Keyboard matrix (F12)";
     return title+driveTitle;
+}
+
+static void resetMonitor(SDL_Window *window) {
+    directKeyboard=false;
+    releaseKeys();
+    reset(true);
+    if (window) SDL_SetWindowTitle(window,windowTitle().c_str());
 }
 
 static bool handle(const SDL_Event& e,SDL_Window *window) {
@@ -246,10 +264,7 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
         if (key==SDLK_r && !e.key.repeat) {
             if (mods&KMOD_SHIFT)
                 videoChoice::manual=vic::ntsc ? videoChoice::PAL : videoChoice::NTSC;
-            directKeyboard=false;
-            releaseKeys();
-            reset(true);
-            if (window) SDL_SetWindowTitle(window,windowTitle().c_str());
+            resetMonitor(window);
         }
         if (key==SDLK_c) interrupt=1;
         if (key==SDLK_v && !e.key.repeat) {
@@ -356,6 +371,18 @@ int main(int argc,char **argv) {
 #ifdef TEST_KEYBOARD
     return testKeyboard(w,t);
 #endif
+#ifdef NTV64_PI
+    panel::GPIO gpio;
+    panel::Controls controls;
+    const char *swap=std::getenv("NTV64_SWAP_PORTS");
+    bool swapPorts=swap && !strcmp(swap,"1");
+    const char *full=std::getenv("NTV64_FULLSCREEN");
+    if (!smoke && full && !strcmp(full,"1") && SDL_SetWindowFullscreen(w,SDL_WINDOW_FULLSCREEN_DESKTOP)) {
+        fprintf(stderr,"Fullscreen: %s\n",SDL_GetError());
+        return 1;
+    }
+    if (!smoke && !gpio.start()) {perror("Cannot claim Pi GPIO"); return 1;}
+#endif
     SDL_StartTextInput();
     bool showedKeyboard=false;
     unsigned start=SDL_GetTicks(),next=start;
@@ -370,6 +397,20 @@ int main(int argc,char **argv) {
             return smoke ? 1 : 0;
 #endif
         }
+#ifdef NTV64_PI
+        if (!smoke) {
+            unsigned bits;
+            bool busy=drive::enabled() && drive::writing();
+            bool light=drive::enabled() && (drive::mechanism.r[0]&8);
+            if (!gpio.readPins(bits) || !gpio.leds(panel::power|(light ? panel::activity : 0))) {
+                perror("Pi GPIO");
+                return 1;
+            }
+            auto action=controls.update(bits,SDL_GetTicks(),swapPorts,busy,physicalJoystick);
+            if (action==panel::Action::shutdown) return panel::shutdownExit;
+            if (action==panel::Action::reset) resetMonitor(w);
+        }
+#endif
         if (showedKeyboard!=directKeyboard) {
             showedKeyboard=directKeyboard;
             SDL_SetWindowTitle(w,windowTitle().c_str());
