@@ -31,24 +31,25 @@ def run(disk, drive, commands):
     return p.stdout
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    original = blank_disk()
-    for writer in (0, 1):
-        disk = Path(tmp) / f'drive{writer}.d64'
-        disk.write_bytes(original)
-        # Verify the selected backend before any command clears its startup status.
-        status = run(disk, writer, '10 open 15,8,15\n20 input#15,e,e$,t,s:print e;e$\n30 close 15\nrun\n')
-        expected = '73 CBM DOS V2.6 1541' if writer else '0 OK'
-        assert expected in (line.strip() for line in status.splitlines()), status
-        run(disk, writer, '10 print 6*7\nsave "probe",8\n')
-        saved = disk.with_suffix('.saves.d64')
-        assert saved.stat().st_size == len(original)
-        directory = run(disk, 1-writer, 'load "$",8\nlist\n')
-        assert '"PROBE"' in directory and '663 BLOCKS FREE.' in directory, directory
-        result = run(disk, 1-writer, 'load "probe",8\nrun\n')
-        assert '42' in result.split(), result
-        run(disk, 1-writer, '10 print 7*9\nsave "@0:probe",8\n')
-        result = run(disk, writer, 'load "probe",8\nrun\n')
-        assert '63' in result.split(), result
-        assert disk.read_bytes() == original
-print('Host and 1541 ROM passed: save, directory, load, replace and reload on temporary disks')
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as tmp:
+        original = blank_disk()
+        for writer in (0, 1):
+            disk = Path(tmp) / f'drive{writer}.d64'
+            disk.write_bytes(original)
+            # Verify the selected backend before any command clears its startup status.
+            status = run(disk, writer, '10 open 15,8,15\n20 input#15,e,e$,t,s:print e;e$\n30 close 15\nrun\n')
+            expected = '73 CBM DOS V2.6 1541' if writer else '0 OK'
+            assert expected in (line.strip() for line in status.splitlines()), status
+            run(disk, writer, '10 print 6*7\nsave "probe",8\n')
+            saved = disk.with_suffix('.saves.d64')
+            assert saved.stat().st_size == len(original)
+            directory = run(disk, 1-writer, 'load "$",8\nlist\n')
+            assert '"PROBE"' in directory and '663 BLOCKS FREE.' in directory, directory
+            result = run(disk, 1-writer, 'load "probe",8\nrun\n')
+            assert '42' in result.split(), result
+            run(disk, 1-writer, '10 print 7*9\nsave "@0:probe",8\n')
+            result = run(disk, writer, 'load "probe",8\nrun\n')
+            assert '63' in result.split(), result
+            assert disk.read_bytes() == original
+    print('Host and 1541 ROM passed: save, directory, load, replace and reload on temporary disks')

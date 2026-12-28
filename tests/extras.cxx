@@ -16,6 +16,8 @@ static void advanceFrames(int count) {
     while (count--) {
         auto n=vic::frames;
         for (int j=0;j<30 && vic::frames==n;++j) {
+            warp.update();
+            check(!audio.warping(),"unexpected warp in game");
             if (frameCount<8) runSlice(); // type RUN through the BASIC host
             else audio.finish(cpu.emulate(2000),false,false);
         }

@@ -136,7 +136,7 @@ static uint8_t readByte(uint16_t a,unsigned cycles) {
 #ifdef TEST_6502
     return memory[a]; // Flat 64K address space for standalone CPU vectors.
 #endif
-    if ((a&0xf000)!=0xd000 || !banking::io()) return banking::peek(a);
+    if (a<0xd000 || a>=0xde00 || !banking::io()) return banking::peek(a);
     if (a==0xd019) return memory[a]|(vic::irqPending() ? 128 : 0);
     // Sample the final bus cycle of the read, before the next instruction.
     if (a==0xd012) return uint8_t(vic::line(cycles ? cycles-1 : 0));
@@ -182,7 +182,7 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         banking::ram(a)=v;
         return;
     }
-    if (a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
+    if (a>=0xde00 || a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
     if ((a&0xfe00)==0xdc00) {
         a&=0xff0f;
         if (cia::timerRegister(a&15)) {

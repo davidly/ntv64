@@ -83,6 +83,7 @@ and most PETSCII controls. Use the monitor for full-screen editing.
 | Esc or Ctrl+C | RUN/STOP |
 | Ctrl+R or Command+R | Cold reset, discarding the program |
 | Ctrl+V or Command+V | Type clipboard text into the C64 |
+| Page Down (Fn+Down on Mac) | Hold for maximum speed with sound muted |
 | F9 | Toggle keyboard joystick controls |
 | F10 | Toggle TV cabinet |
 | Command+Return on Mac or F11 | Toggle fullscreen |
@@ -634,6 +635,172 @@ The first run downloads about 1.1 GiB. Subsequent runs reuse the files.
 ```sh
 ./tests/regress.sh "$HOME/.cache/ntv64/6502-2f6980a"
 ```
+
+## GEOS 64
+
+Use your personal copy of the [CBM Files GEOS 64 1541 archive](https://www.cbmfiles.com/geos/geos-13.php).
+Keep the archive and generated disks private. With the monitor built and the
+1541 ROM installed, run the following from the repository root.
+
+```sh
+python3 tests/geos.py ~/Downloads/GEOS64.ZIP --output games/geos
+NTV64_1541=1 ./monitor/monitor games/geos/GEOS64.D64 GEOS
+```
+
+The optional test boots three times, launches geoPaint and geoWrite, types
+a document, closes it and verifies the rendered text after a fresh boot.
+It uses temporary copies. The Applications disk has little free space,
+so each working copy removes the other application through the desktop.
+The optional output directory must be new. It receives the system disk
+and both working disks before the test document is created. Omit
+`--output` to rerun the test without keeping any disks.
+
+The monitor automatically runs the recognized GEOS 64 loader at maximum
+speed until the first drive motor stop. This takes a few seconds on a
+recent Mac. Pressing a key, clicking, swapping disks or starting a write
+cancels automatic acceleration. Set `NTV64_AUTOWARP=0` for normal timing.
+Games keep their normal speed during disk access. Hold Page Down for
+manual acceleration in any program. The SID continues to run silently
+during acceleration and playback resumes at normal speed.
+
+Use the arrow keys to move the
+joystick pointer and Space to click. Drop `write.d64` or `paint.d64` onto
+the monitor window, then click the drive A icon at upper right once to
+refresh the directory. Press Space twice quickly over the application
+icon to open it. Toggle F12 for typing and back again for pointer control.
+
+Disk changes require an idle emulated 1541 and a standard 35-track D64.
+They preserve the running drive program. Writes use the disk's adjacent
+`.saves.d64` copy. When I/O is visible, the unpopulated expansion ports
+at $DE00–$DFFF return $FF and ignore writes. This approximates the bus
+for expansion detection. RAM expansion hardware is unsupported.
+
+## Native C compiler benchmarks
+
+[cc64](https://github.com/pzembrod/cc64) is a Small C compiler written
+in Forth that runs on the C64. This optional test uses a local checkout
+and the same ROMs and build dependencies as the emulator. From the
+ntv64 directory after building, run
+
+```sh
+git clone https://github.com/pzembrod/cc64 ../cc64
+git -C ../cc64 checkout 986217189a0cfd36ff7c45377fb85f2b98646968
+python3 tests/cc64.py ../cc64 --basic --output games/cc64
+./ntv64 games/cc64/ttt.d64 ttt
+```
+
+Omit `--basic` to skip the slower BASIC comparison. Omit `--output`
+for a temporary run, or choose a new directory to keep the four D64s.
+The images include third-party compiler and runtime files. Keep them
+local and out of Git.
+
+For each program the test converts the C source in `tests/cc64/` to
+PETSCII and adds it as a sequential file to a clean disk with CC64 and
+the C64 runtime. The supplied multi-platform disk returned error 74
+when opening a compiler work file in both ntv64 and x64sc 3.9 with
+the same drive ROM. The test leaves that disk untouched.
+
+The harness starts the compiler by name and feeds the VolksForth
+keyboard buffer. Compilation and linking use the emulated 1541.
+A fresh emulator process loads the resulting PRG by name and checks
+its printed output. Hello World runs first. The remaining programs
+check 1,899 odd primes, 192 digits of e, and three draws (555) with
+6,493 tic-tac-toe search nodes.
+
+| Program | Approx. compile and link cycles | C run cycles | BASIC run cycles | C speedup |
+|---|---:|---:|---:|---:|
+| Hello World | 45,205,655 | 25,815 | | |
+| Sieve | 180,774,613 | 5,371,521 | 105,568,509 | 19.65× |
+| e | 78,745,860 | 39,558,231 | 484,936,199 | 12.26× |
+| Tic-tac-toe | 141,729,725 | 28,052,131 | 2,121,951,509 | 75.64× |
+
+These are emulated PAL clocks with cc64 1.0rc2 on macOS and Linux.
+Compilation timing starts with command entry and polls for completion
+every 64,000 clocks. Run timing covers RUN through READY, including
+screen output, excluding loading and listing entry. The C ports use
+16-bit integers and print less status text than the BASIC listings.
+The speedups compare these particular programs.
+
+### DurexForth comparison
+
+The [DurexForth](https://github.com/jkotlinski/durexforth) test uses
+ACME to assemble the initial kernel. The emulated C64 then compiles
+the Forth system from source, saves it through the 1541 ROM, and uses
+that system to build each program in `tests/durexforth/`. A fresh
+process runs each saved program and checks its output.
+
+```sh
+git clone https://github.com/jkotlinski/durexforth ../durexforth
+git -C ../durexforth checkout b41c99a307216f51023c8e10af181a879551582e
+python3 tests/durexforth.py ../durexforth --output games/durexforth
+./ntv64 games/durexforth/ttt.d64 ttt
+```
+
+Set `ACME` to the assembler path or pass `--kernel PATH` for a matching
+preassembled kernel from the upstream `durexforth.prg` build target.
+Omit `--output` to use only temporary files. The optional output
+directory must be new. Keep these third-party system disks local.
+
+The four disk names are `hello`, `sieve`, `e` and `ttt`. Each contains
+the benchmark, its Forth source as `SRC`, and the interactive system.
+Try defining a word from the command line with
+
+```sh
+printf ': twice dup + ;\n21 twice .\n' | ./ntv64 games/durexforth/hello.d64 durexforth
+```
+
+| Program | Forth compile and save cycles | Forth run cycles | Speedup over BASIC | C speedup over Forth |
+|---|---:|---:|---:|---:|
+| Hello World | 52,525,571 | 155,025 | | |
+| Sieve | 77,161,566 | 9,161,971 | 11.52× | 1.71× |
+| e | 56,075,274 | 67,777,957 | 7.15× | 1.71× |
+| Tic-tac-toe | 60,205,920 | 121,956,286 | 17.40× | 4.35× |
+
+The one-time Forth system build took 173,788,281 PAL cycles.
+All three languages use the same timing boundary, from entering RUN
+until the next KERNAL keyboard wait. Forth returns to its own prompt
+via `quit`. Its run time includes unpacking the saved system and
+starting the interpreter. On macOS and Ubuntu the cycle counts agreed.
+
+### Turbo Macro Pro assembly comparison
+
+Download the [September 2006 Turbo Macro Pro 1.2 ZIP from Style](https://style64.org/release/turbo-macro-pro-sep06-style).
+Run the optional test from the repository root, using the path to that ZIP.
+
+```sh
+python3 tests/turbo.py ~/Downloads/Turbo_Macro_Pro_Sep06_c64-STYLE.zip --output games/turbo
+./ntv64 games/turbo/ttt.d64 ttt
+```
+
+The test uses the unexpanded C64 version. It enters each listing from
+`tests/turbo/` through the keyboard buffer, saves the editor's binary
+source as `SRC`, then starts a fresh machine and reloads it. Both editor
+sessions use the emulated 1541. TMP assembles to disk in two passes.
+A third process loads the saved executable and verifies the output.
+Omit `--output` for temporary disks. Otherwise use a new directory and
+keep its four images local because they include the assembler.
+
+To inspect a listing, launch `NTV64_1541=1 ./monitor/monitor games/turbo/sieve.d64`.
+Enter `LOAD"TMP *",8,1` then `SYS32768`. Use the C64 back-arrow key
+immediately left of 1, then L, then enter `SRC` and press Return.
+Back-arrow followed by 5 assembles to a new filename. See the
+[TMP editor commands](https://turbo.style64.org/docs/turbo-macro-pro-editor).
+
+| Program | Assemble and save cycles (approx.) | Run cycles | Speedup over BASIC | Speedup over cc64 |
+|---|---:|---:|---:|---:|
+| Hello World | 4,640,576 | 23,295 | | |
+| Sieve | 6,048,768 | 537,936 | 196.25× | 9.99× |
+| e | 5,792,726 | 6,239,737 | 77.72× | 6.34× |
+| Tic-tac-toe | 7,136,899 | 2,442,549 | 868.74× | 11.48× |
+
+Assembly timing starts with the assemble-to-disk command after source
+reload and stops when the test sees the completion prompt. Execution
+uses the same RUN-to-keyboard-wait measurement as above. The handwritten
+versions use byte arrays and specialized arithmetic. Sieve advances
+the starting square by addition, e divides by repeated subtraction,
+and tic-tac-toe stores its bounds in arrays indexed by search depth.
+These results describe the particular implementations on emulated PAL
+hardware. macOS and Ubuntu produced identical counts.
 
 ## CPU memory banking
 

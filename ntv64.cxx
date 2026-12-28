@@ -25,6 +25,30 @@
 #include "d64.hxx"
 #include "drive.hxx"
 static D64 disk;
+#ifdef MONITOR
+// Motor activity alone cannot distinguish boot from streaming during play.
+// Recognize the GEOS 64 stack loader and accelerate only its first motor run.
+struct Warp {
+    bool held=false,boot=false,spinning=false;
+    void arm(const std::vector<uint8_t>& bytes) {
+        const char *setting=std::getenv("NTV64_AUTOWARP");
+        boot=drive::enabled() && (!setting || strcmp(setting,"0")) &&
+             bytes.size()==248 && bytes[0]==0x10 && bytes[1]==1 &&
+             !memcmp(bytes.data()+9,"GEOS",4);
+        spinning=false;
+    }
+    void update() {
+        if (boot) {
+            bool motor=drive::mechanism.r[0]&4;
+            if ((spinning && !motor) || drive::writing() || vic::frames>=6000)
+                boot=false;
+            spinning=motor;
+        }
+        audio.warp(held || boot);
+    }
+};
+static Warp warp;
+#endif
 // One-shot input for stack autostart PRGs loaded through the ROM.
 static std::vector<uint8_t> pendingLoad;
 const uint8_t *characterROM=chargenRom;
@@ -376,6 +400,9 @@ bool c64_service(uint16_t pc) {
 
 static void reset() {
     audio.reset();
+#ifdef MONITOR
+    warp={};
+#endif
     pendingLoad.clear();
     writeStatus(0);
     clearFiles();
@@ -410,6 +437,9 @@ static void reset() {
 }
 
 static void runSlice() {
+#ifdef MONITOR
+    warp.update();
+#endif
     tod.update(std::chrono::steady_clock::now());
     if (interrupt) {
         interrupt=0;
@@ -540,6 +570,7 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
         if (!file.bad() && (installBasic(bytes) || installMachineCode(bytes) || installStackProgram(bytes))) {
             if (entry) memory[0xba]=8; // Last device used by LOAD, after the cold start.
 #ifdef MONITOR
+            if (entry) warp.arm(pendingLoad);
             // Silent games also depend on the KERNAL jiffy clock.
             audio.paceProgram=true;
 #endif

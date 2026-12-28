@@ -49,8 +49,46 @@ static void raster(bool blink) {
     }
 }
 
+static const char *exchangeDisk(const std::string& path) {
+    if (!drive::enabled()) return "Start the monitor with NTV64_1541=1 and a D64 to change disks.";
+    if (drive::writing() || (drive::mechanism.r[0]&4))
+        return "Wait for the drive motor to stop, then drop the disk again.";
+    auto ext=std::filesystem::path(path).extension().string();
+    for (char& c:ext) c=char(std::tolower((unsigned char)c));
+    if (ext!=".d64") return "Drop a 35-track D64 disk image.";
+    std::ifstream file(path,std::ios::binary);
+    D64 next;
+    if (!next.mountFile(file,path) || !next.standard())
+        return "Cannot mount this 35-track D64 or its save copy.";
+    disk=std::move(next);
+    drive::insert(disk.rawImage(),&disk);
+    return nullptr;
+}
+
 static SDL_Texture *frame;
 static bool handle(const SDL_Event& e,SDL_Window *window) {
+    if (e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_DROPFILE)
+        warp.boot=false;
+    if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && e.key.keysym.sym==SDLK_PAGEDOWN) {
+        if (!e.key.repeat) {
+            warp.held=e.type==SDL_KEYDOWN;
+            warp.update();
+        }
+        return true;
+    }
+    if (e.type==SDL_DROPFILE && e.drop.file) {
+        std::string path=e.drop.file;
+        SDL_free(e.drop.file);
+        auto error=exchangeDisk(path);
+        if (error) {
+            fprintf(stderr,"%s\n",error);
+            if (window) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Disk unchanged",error,window);
+        } else if (window) {
+            auto title="Commodore 64 - Drive 8 - "+std::filesystem::path(path).filename().string();
+            SDL_SetWindowTitle(window,title.c_str());
+        }
+        return true;
+    }
     if (e.type==SDL_MOUSEBUTTONDOWN && e.button.button==SDL_BUTTON_LEFT) {
         SDL_Rect screen=tv::visible ? tv::tube : SDL_Rect{0,0,width,height};
         SDL_Point point{e.button.x,e.button.y};
@@ -105,8 +143,11 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
         return true;
     }
     if (e.type==SDL_QUIT) return false;
-    if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_LOST)
+    if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
+        warp.held=false;
+        warp.update();
         releaseKeys();
+    }
     // macOS may consume F11 for Show Desktop. Handle Command+Return
     // before joystick and matrix input so the game never sees Return.
     if (e.type==SDL_KEYDOWN && (e.key.keysym.sym==SDLK_F11 ||
@@ -299,6 +340,20 @@ int main(int argc,char **argv) {
             next=now+16;
             if (smoke && waiting) {
                 if (!stage && onScreen("38911 BASIC BYTES FREE") && onScreen("READY.")) {
+                    SDL_Event fast{};
+                    fast.type=SDL_KEYDOWN;
+                    fast.key.keysym.sym=SDLK_PAGEDOWN;
+                    handle(fast,w);
+                    if (!audio.warping()) return 1;
+                    fast.type=SDL_KEYUP;
+                    handle(fast,w);
+                    if (audio.warping()) return 1;
+                    fast.type=SDL_KEYDOWN;
+                    handle(fast,w);
+                    fast.type=SDL_WINDOWEVENT;
+                    fast.window.event=SDL_WINDOWEVENT_FOCUS_LOST;
+                    handle(fast,w);
+                    if (audio.warping() || !keys.empty()) return 1;
                     SDL_Event input{};
                     input.type=SDL_TEXTINPUT;
                     strcpy(input.text.text,"print 6*8");

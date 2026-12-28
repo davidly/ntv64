@@ -15,12 +15,17 @@ class Audio {
     int16_t buffer[capacity]{};
     unsigned head=0,count=0;
     unsigned lastCycle=0,remainder=0;
+    bool fast=false;
     bool started=false,initialized=false;
     using Clock=std::chrono::steady_clock;
     Clock::time_point deadline;
 
     static void SDLCALL play(void *user,Uint8 *bytes,int len) {
         Audio& a=*static_cast<Audio*>(user);
+        if (a.fast) {
+            SDL_memset(bytes,0,len);
+            return;
+        }
         auto out=reinterpret_cast<int16_t*>(bytes);
         for (int i=0;i<len/2;++i) {
             if (!a.count) out[i]=a.sid.sample();
@@ -56,13 +61,22 @@ class Audio {
         while (remainder>=Mos6581::clockHz) {
             remainder-=Mos6581::clockHz;
             auto sample=sid.sample();
-            if (device && count<capacity) {
+            if (device && !fast && count<capacity) {
                 buffer[(head+count)%capacity]=sample;
                 ++count;
             }
         }
     }
 public:
+    bool warping() const { return fast; }
+    void warp(bool enable) {
+        if (fast==enable) return;
+        if (device) SDL_LockAudioDevice(device);
+        fast=enable;
+        count=0;
+        deadline=Clock::now();
+        if (device) SDL_UnlockAudioDevice(device);
+    }
     void reset() {
         if (device) SDL_CloseAudioDevice(device);
         if (initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -86,6 +100,7 @@ public:
         std::this_thread::sleep_until(deadline);
     }
     void finish(unsigned cycles,bool waiting,bool realtime=true) {
+        if (fast) realtime=false;
         if (waiting) paceProgram=false;
         if (!started) {
             if (paceProgram && realtime) pace(cycles);

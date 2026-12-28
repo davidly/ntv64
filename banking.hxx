@@ -19,6 +19,9 @@ inline uint8_t peek(uint16_t a) {
     if ((a&0xf000)==0xd000) {
         if (!(pins&3)) return vic::hiddenRAM[a];
         if (!(pins&4)) return characterROM[a&4095];
+        // No cartridge or REU drives IO1/IO2. Approximate the floating
+        // data bus with high bits rather than retaining previous writes.
+        if (a>=0xde00) return 0xff;
     }
     return memory[a];
 }

@@ -180,10 +180,10 @@ inline void finishWrite() {
     std::copy(first,output.end(),track.begin()+offset);
 }
 
-inline void mount(const uint8_t *image,const uint8_t *firmware,D64 *target=nullptr) {
+// Exchange media without resetting the 1541 CPU, head, VIAs or uploaded loader.
+inline void insert(const uint8_t *image,D64 *target) {
     medium=target;
     output.clear();
-    rom=firmware;
     auto bam=image+17*21*256; // track 18, sector 0
     uint8_t id1=bam[162],id2=bam[163];
     for (int t=1;t<=35;++t) {
@@ -206,6 +206,11 @@ inline void mount(const uint8_t *image,const uint8_t *firmware,D64 *target=nullp
             track.resize(length*(s+1)/count,0x55);
         }
     }
+}
+
+inline void mount(const uint8_t *image,const uint8_t *firmware,D64 *target=nullptr) {
+    rom=firmware;
+    insert(image,target);
     serial={}; mechanism={}; processor={};
     std::fill_n(ram,2048,0);
     halftrack=36;
