@@ -284,17 +284,21 @@ static bool onScreen(const std::string& text) {
 #include "../tests/queen.hxx"
 #endif
 
+#include "benchmark.hxx"
+
 int main(int argc,char **argv) {
     const char *filter=std::getenv("NTV64_PAL");
     bool analog=filter && !strcmp(filter,"1");
     bool smoke=argc==2 && !strcmp(argv[1],"--smoke");
-    if (argc>3 || (argc>=2 && !smoke && argv[1][0]=='-')) {
-        fprintf(stderr,"Usage: monitor [program.bas | program.prg | cartridge.crt | disk.d64 [name] | disk.g64 | --smoke]\n");
+    bool bench=argc==2 && !strcmp(argv[1],"--benchmark");
+    if (argc>3 || (argc>=2 && !smoke && !bench && argv[1][0]=='-')) {
+        fprintf(stderr,"Usage: monitor [program.bas | program.prg | cartridge.crt | disk.d64 [name] | disk.g64 | --smoke | --benchmark]\n");
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     vic::capture=true;
-    videoChoice::start(argc>=2 && !smoke ? argv[1] : nullptr);
+    videoChoice::start(argc>=2 && !smoke && !bench ? argv[1] : nullptr);
     reset();
+    if (bench) return benchmark(analog);
     if (argc>=2 && !smoke && !loadProgram(argv[1],argc==3 ? argv[2] : nullptr)) return 1;
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO)) {fprintf(stderr,"%s\n",SDL_GetError()); return 1;}

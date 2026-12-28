@@ -64,7 +64,7 @@ class Audio {
         format.samples=256;
         format.callback=play;
         format.userdata=this;
-        if (!getenv("NTV64_MUTE")) {
+        if (outputEnabled && !getenv("NTV64_MUTE")) {
             initialized=SDL_InitSubSystem(SDL_INIT_AUDIO)==0;
             if (initialized)
                 device=SDL_OpenAudioDevice(nullptr,0,&format,nullptr,0);
@@ -120,6 +120,7 @@ public:
         sid.write(reg,value);
         if (device) SDL_UnlockAudioDevice(device);
     }
+    bool outputEnabled=true;
     // Leave room for at least one 16,000-cycle CPU slice. Once sound
     // starts we use shorter slices to keep input and playback responsive.
     bool paceProgram=false;

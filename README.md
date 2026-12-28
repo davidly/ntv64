@@ -90,6 +90,35 @@ and most PETSCII controls. Use the monitor for full-screen editing.
 | Command+Return on Mac or F11 | Toggle fullscreen |
 | F12 or Command+K | Toggle direct C64 keyboard scanning |
 
+## Benchmark the monitor
+
+Run `./monitor/monitor --benchmark` on Linux or macOS, or
+`monitor\monitor.exe --benchmark` on Windows. Use a release build.
+No game, display or audio device is needed.
+
+A built-in 6510 program updates character RAM and moves a sprite with
+all eight sprites enabled. The emulator runs the CIA timer, synthesizes
+three SID voices and draws each VIC-II frame into memory. After 20 warm-up
+frames it times 500 frames at maximum speed and prints the emulated clock
+rate in MHz, frames per wall-clock second and percentage of real time.
+For example, 200% means the workload ran twice as fast as the C64.
+Allow extra headroom for SDL presentation, cabinet drawing and audio
+playback, which are excluded from the timing.
+
+The default is PAL with the drive and analog filter off. To measure
+individual costs, try these variations on Linux or macOS.
+
+```sh
+NTV64_VIC=6567R8 ./monitor/monitor --benchmark
+NTV64_1541=1 ./monitor/monitor --benchmark
+NTV64_PAL=1 ./monitor/monitor --benchmark
+```
+
+The first selects NTSC timing. The second runs a 1541 CPU loop polling a
+VIA timer without disk I/O. The third adds the analog PAL display filter.
+The settings can be combined. Compare runs with matching settings, clock
+counts and image checksums. The checksum covers the rendered pixels only.
+
 ## Mount a D64 disk
 
 Both frontends mount one D64 as device 8. Give a second

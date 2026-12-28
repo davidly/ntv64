@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -51,6 +52,29 @@ def check():
     if output != 'AB42\n':
         raise RuntimeError(f'GETIN pipe echo mismatch: {output!r}')
     print('GETIN pipe input passed')
+
+    monitor = tree / 'monitor' / ('monitor.exe' if windows else 'monitor')
+    for model, standard, extra, clocks, hz, checksum in (
+        ('6569', 'PAL', '0', 9828000, 985248, '9c73432f'),
+        ('6567R8', 'NTSC', '1', 8547500, 1022727, '6f0e204b'),
+    ):
+        env = dict(os.environ, NTV64_VIC=model, NTV64_1541=extra, NTV64_PAL=extra,
+                   SDL_VIDEODRIVER='invalid', SDL_AUDIODRIVER='invalid')
+        output = subprocess.check_output([monitor, '--benchmark'], env=env, text=True, timeout=60)
+        print(output, end='')
+        state = 'on' if extra == '1' else 'off'
+        match = re.fullmatch(
+            rf'Monitor benchmark \({standard}, 1541 {state}, PAL filter {state}, headless\)\n'
+            rf'500 frames, {clocks} clocks, checksum {checksum} in ([0-9.]+) s\n'
+            r'([0-9.]+) MHz, ([0-9.]+) FPS, ([0-9.]+)% of real time\n', output)
+        if not match:
+            raise RuntimeError(f'Unexpected benchmark result: {output!r}')
+        elapsed, mhz, fps, percent = map(float, match.groups())
+        # Allow for rounding of the printed measurements, with no speed threshold.
+        if (elapsed <= 0 or abs(mhz * 1e6 * elapsed / clocks - 1) > .01 or
+                abs(fps * elapsed / 500 - 1) > .01 or
+                abs(percent * hz * elapsed / (100 * clocks) - 1) > .01):
+            raise RuntimeError(f'Inconsistent benchmark rates: {output!r}')
 
     # Resolve every include and source against the isolated tree.
     def test(name, *extra, **options):
