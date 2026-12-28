@@ -1,4 +1,9 @@
 #include <cstdio>
+#include <initializer_list>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <cstdlib>
 #include <cstdint>
 #include "djltrace.hxx"
@@ -13,6 +18,10 @@ void mos6502_hard_exit(const char *message,uint8_t op) {
 
 static unsigned word(const uint8_t *b) { return b[0]+256*b[1]; }
 int main() {
+#ifdef _WIN32
+    // The packed input can contain CR/LF pairs and Ctrl-Z.
+    if (_setmode(_fileno(stdin),_O_BINARY)==-1) return 2;
+#endif
     // Each record consists of two register sets, a cycle count, and two
     // variable-length lists of (16-bit address, byte) pairs.
     unsigned total=0,errors=0;
@@ -47,7 +56,7 @@ int main() {
         ++total;
     }
     printf("%u CPU vectors, %u failures\n",total,errors);
-    if (!total || errors) return 1;
+    if (total!=2440000 || errors) return 1;
     for (unsigned op:{2,18,34,50,66,82,98,114,146,178,210,242}) {
         cpu={};
         cpu.pc=0x200;

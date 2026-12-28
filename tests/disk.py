@@ -4,7 +4,9 @@ import os
 import subprocess
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
+from support import build, monitor, root, workspace
+from support import run as execute
+
 work = tempfile.TemporaryDirectory()
 disk = Path(work.name)/'sample.d64'
 original = (root/'games/games.d64').read_bytes()
@@ -150,3 +152,8 @@ with tempfile.TemporaryDirectory() as tmp:
         text = run(path, commands='load "scroll",8,1\nrun\nprint peek(49152)\n')
         assert ' 76 ' in text and 'ERROR' not in text, text
 print('D64 directory, LOAD, VERIFY, secondary file, malformed images and persistent saves and original preservation passed')
+
+with workspace() as tmp:
+    execute(build(tmp, 'disk', 'tests/disk.cxx'), tmp)
+with monitor('SCROLL', 'DISK') as launch:
+    launch('games/games.d64')

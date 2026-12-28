@@ -4,30 +4,17 @@ import decimal
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
 
 from drive import blank_disk
-
-root = Path(__file__).resolve().parents[1]
+from support import build as compile_test, root
 
 
 def build(tmp, source='native.cxx', defines=(), extra_flags=()):
-    sources = [root/'tests'/source, root/'mos6502.cxx']
-    if os.name == 'nt':
-        sdl = Path(os.environ['SDL2_DIR'])
-        subprocess.run(['cl', '/nologo', '/std:c++17', '/O2', '/EHsc', '/DNOMINMAX',
-                        '/I'+str(root), '/I'+str(sdl/'include'),
-                        *('/D'+d for d in defines), *sources,
-                        '/Fe:guest.exe', sdl/'lib/x64/SDL2.lib'], cwd=tmp, check=True)
-        return tmp/'guest.exe'
-    flags = shlex.split(subprocess.check_output(
-        ['pkg-config', '--cflags', '--libs', 'sdl2'], text=True))
-    subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O3', '-I', root,
-                    *('-D'+d for d in defines), *sources, *flags, *extra_flags, '-o', tmp/'guest'], check=True)
-    return tmp/'guest'
+    return compile_test(tmp, 'guest', 'tests/' + source, 'mos6502.cxx',
+                        defines=defines, sdl=True, flags=extra_flags)
 
 
 def run(folder, exe, *args):

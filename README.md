@@ -169,7 +169,7 @@ for its DIGGER file when you leave the title screen.
 
 Six more optional D64s from Dr. Mortal Wombat run with the same command.
 Place each original disk in `games/extras/` using the filename below.
-`./tests/extras.sh` checks each available game on a temporary disk copy.
+`python tests/extras.py` checks each available game on a temporary disk copy.
 
 | Game | Filename | Tested through |
 | --- | --- | --- |
@@ -232,7 +232,7 @@ To build the optional sample disk, supply the PRGs described below in
 `space-shooter-15.prg` and `rocketlnd.prg`. Build the intro with
 `./games/bitmap/build.sh` (ACME and Python 3), then run
 `./games/build-disk.sh` with cc1541 installed.
-Run `./tests/disk.sh` after building the CLI to check the disk reader,
+Run `python tests/disk.py` after building the CLI to check the disk reader,
 secondary loads and a complete monitor launch through BASIC.
 
 ## Play The Queen’s Footsteps, Part 1
@@ -243,7 +243,7 @@ are available upstream. The download script checks the SHA-256 digest
 of the unmodified D64. The disk is kept outside Git.
 
 ```sh
-./games/get-queen.sh
+python games/get-queen.py
 ./monitor/monitor games/queensfootsteps.d64 '*'
 ```
 
@@ -255,7 +255,7 @@ Type **SAVE** at the game prompt to save or replace your progress.
 To restore, launch the same disk, switch to text input, advance to
 the prompt, type **LOAD** and press **Y** when asked to confirm.
 
-Run `./tests/queen.sh` to exercise that sequence. It fetches the disk if
+Run `python tests/queen.py` to exercise that sequence. It fetches the disk if
 missing. The engine loads ADVCARTRIDGE through KERNAL LOAD and opens
 individual room pictures as PRG streams. The test checks room titles,
 the retained inventory item and the logical file count after returning.
@@ -298,7 +298,7 @@ as on a physical matrix. Shift Lock shares left Shift. Clicking RESTORE
 triggers a separate non-maskable interrupt. The terminal version
 continues to use line input.
 
-Run `./tests/keyboard.sh` to exercise every matrix position through the
+Run `python tests/keyboard.py` to exercise every matrix position through the
 emulated CPU and SDL event handler, then check the BASIC demo.
 | Ctrl+Q or Command+Q | Quit |
 
@@ -314,8 +314,7 @@ for games because terminal output does not show direct screen RAM writes.
 The test program is David R. Van Wagner's
 [Snake for Commodore](https://github.com/davervw/c-snake/tree/1610eb5a053f4147376370e5461276e732005335),
 an unchanged C64 PRG distributed under the [MIT license](games/Snake-LICENSE.txt).
-Run `./tests/snake.sh` for an automated round, or set `SDL_VIDEODRIVER=dummy`
-to run it offscreen. The test sends events to the monitor input handler
+Run `python tests/snake.py` for an automated round offscreen. The test sends events to the monitor input handler
 and checks the screen and color RAM for movement, pause, growth, collision
 and restart.
 
@@ -337,7 +336,7 @@ Other autostart mechanisms may still need a custom loader.
 
 ## Additional game tests
 
-Run `./tests/extras.sh` to fetch and test all thirty games. The script
+Run `python tests/extras.py` to fetch and test all thirty games. The script
 downloads the original game files at pinned Git revisions,
 verifies their SHA-256 digests and caches them in `games/extras/`.
 The suite also runs Raid with the 1541 enabled and checks Mineshaft Gap
@@ -442,9 +441,8 @@ from that revision with `acme -l t2048.txt t2048.a` and renamed from
 `t2048` to `t2048.prg`. Two BASIC lines set the device number and
 execute SYS 2076. The game itself runs as 6502 machine code.
 
-Run `./tests/t2048.sh` to exercise the title effect, sound option, timer,
-moves, undo, game over, restart and exit. For an unattended run use
-`SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./tests/t2048.sh`.
+Run `python tests/t2048.py` to exercise the title effect, sound option, timer,
+moves, undo, game over, restart and exit.
 The test uses the symbol addresses from the pinned build and sends
 keyboard events through the monitor handler.
 
@@ -462,7 +460,7 @@ game code comes from [Jared Evans](games/Scroll-LICENSE.txt) and is
 identical to the payload of `games/scroll.prg`.
 
 To build the PRG from a local scroll.prg, install ACME and run
-`./games/bitmap/build.sh` with Python 3 available. Run `./tests/bitmap.sh`
+`./games/bitmap/build.sh` with Python 3 available. Run `python tests/bitmap.py`
 to verify both rendered pictures and the transition to gameplay.
 
 ## Play the scrolling shooter
@@ -479,7 +477,7 @@ with `acme -f cbm -o scroll.prg scroll.asm` under the
 [MIT license](games/Scroll-LICENSE.txt). This revision has sound effects
 and predates the bitmap splash screen and background music.
 
-Run `./tests/scroll.sh` to test character decoding and sprite collisions,
+Run `python tests/scroll.py` to test character decoding and sprite collisions,
 then check that the score label stays fixed as the playfield moves through
 all eight horizontal offsets and switches screen buffers. The test also
 steers the ship in all four directions and fires.
@@ -495,7 +493,7 @@ from before the game added sprite multiplexing. It uses five multicolor
 sprites and three single-color sprites together. Its trailing padding
 loads into physical RAM under BASIC ROM.
 
-Run `./tests/shooter.sh` to check color decoding, expansion, transparency
+Run `python tests/shooter.py` to check color decoding, expansion, transparency
 and collisions, then start the game, check the ship colors on screen,
 steer in both directions and score a hit.
 
@@ -505,7 +503,7 @@ Run `./monitor/monitor games/space-shooter-15.prg`. The controls are
 the same. This [later Space Shooter build](https://github.com/lvcabral/spaceshooter/tree/acd5da364ba985faee4046b1b83cb182860ede9a)
 uses Cadaver's sprite multiplexer to display 14 aliens and a player ship
 with eight hardware sprites. The [same MIT license](games/Space-Shooter-LICENSE.txt)
-applies. The second run in `./tests/shooter.sh` checks for four rows of
+applies. The second run in `python tests/shooter.py` checks for four rows of
 aliens and the ship in one frame, then waits for a scoring hit.
 
 ## Play Rocket Lander
@@ -528,11 +526,10 @@ land, the instructions reappear. Use Ctrl+R or Command+R for a cold reset.
 
 [William J Koontz's Rocket Lander](https://github.com/wjkoontz/rocket-lander-c64/tree/3946939e1899b0888a7c0efa940f626a434dfbed)
 is the unchanged upstream PRG ([MIT license](games/Rocket-Lander-LICENSE.txt)).
-It starts at $C000 without a BASIC launcher. Run `./tests/rocket.sh` for
+It starts at $C000 without a BASIC launcher. Run `python tests/rocket.py` for
 an automated round. It sends key events to the monitor and checks both
 ships, steering, thrust, the SID gate, fuel consumption, landing, scores
-and restart. For offscreen testing, set `SDL_VIDEODRIVER=dummy` and
-`SDL_AUDIODRIVER=dummy`.
+and restart.
 
 ## SID sound
 
@@ -565,14 +562,14 @@ variation and volume-register sample playback are outside this model.
 
 ## Build and test
 
-Use a C++17 compiler, Python 3, curl, pkg-config and SDL2 for both builds. On macOS use the Xcode command line tools and
+Use a C++17 compiler, Python 3, pkg-config and SDL2 for both builds. On macOS use the Xcode command line tools and
 `brew install pkg-config sdl2`. On Ubuntu use
-`sudo apt install build-essential python3 curl pkg-config libsdl2-dev`.
+`sudo apt install build-essential python3 pkg-config libsdl2-dev`.
 
 ```sh
 ./m.sh
 ./smoke.sh
-./tests/timers.sh
+python3 tests/timers.py
 ./monitor/m.sh
 ./monitor/monitor --smoke
 python3 test-sound.py
@@ -607,36 +604,40 @@ physical keyboard focus.
 
 ## Regression suite
 
-On all three platforms, `python tests/ci.py` (use `python3` on Unix)
-builds both frontends and runs CPU, CIA, SID, VIC and drive timing tests.
-CI also checks redirected GETIN input, SDL fullscreen switching, keyboard
-matrix and joystick input with dummy drivers. An isolated source copy uses
-blank firmware placeholders and a tiny original 6510 echo test. It cannot boot BASIC or test actual ROM behavior.
-No binaries are published.
+Run the same Python 3 commands from the repository root on Windows,
+macOS and Linux. Substitute `python3` where needed. Windows uses the x64
+developer prompt and `SDL2_DIR` described above. The scripts use the Python
+standard library and the project's native build tools.
 
-With local firmware on macOS or Linux, run `./tests/regress.sh`. On Windows
-use `python tests\regress_windows.py` in the x64 developer prompt with
-`SDL2_DIR` set as above. The Windows runner includes `m.bat` and `smoke.bat`.
+| Command | Checks |
+| --- | --- |
+| `python tests/regress.py --ci` | Firmware-free builds and synthetic device tests used by GitHub Actions |
+| `python tests/regress.py` | Rebuild both frontends and run the local ROM suite |
+| `python tests/regress.py --games` | Local ROM suite plus the sample disk, games and available cartridges |
+| `python tests/regress.py --opcodes` | Local ROM suite plus 2,440,000 CPU vectors and 12 JAM opcodes |
+| `python tests/regress.py --all` | Firmware-free checks, local ROM suite, games and CPU vectors |
+| `python tests/t2048.py` | Only the T2048 game test |
 
-Both suites rebuild the CLI and monitor and check BASIC, monitor input,
-PAL timing and generated raster demos, CIA timers, banking, keyboard input,
-SID synthesis and captured audio. They also run `tests/drive.py`, which
-creates temporary blank disks and checks that each disk mode can list,
-load and replace a BASIC program saved by the other. No game files are needed.
-These automated tests use SDL dummy and disk drivers. Run the desktop
-checks above separately for window focus, keyboard and speaker output.
+Use `--ci` alone. It builds in an isolated source copy with blank firmware
+and a tiny 6510 echo routine. It checks GETIN, keyboard and joystick input,
+CPU timing, cartridges and devices. No firmware or binaries are published.
 
-With the optional local sample disk and PRGs above, run
-`NTV64_GAMES=1 ./tests/regress.sh` to add disk saves, bitmap modes,
-scrolling and gameplay. This opts into downloading the thirty additional
-games and The Queen’s Footsteps if missing. Allow several minutes.
+The local suite requires the ROMs listed in `roms/SHA256`. It checks BASIC,
+monitor input, PAL raster demos, CIA timers, banking, keyboard input, SID
+synthesis and recorded audio. The drive test exchanges BASIC programs on
+temporary disks between host and 1541 ROM modes. Automated runs use SDL
+dummy and disk drivers. Check desktop focus and speakers separately.
 
-To include all CPU vectors, pass a cache directory as the only argument.
-The first run downloads about 1.1 GiB. Subsequent runs reuse the files.
+For `--games` and `--all`, prepare the sample disk and PRGs described above.
+The runner downloads the thirty pinned games and The Queen’s Footsteps
+if missing. It uses temporary copies for save tests. VICE, GEOS and native
+compiler benchmarks take separate external inputs. Run their individual
+commands below when you have those files.
 
-```sh
-./tests/regress.sh "$HOME/.cache/ntv64/6502-2f6980a"
-```
+The first vector run downloads about 1.1 GiB to
+`~/.cache/ntv64/6502-2f6980a`. Pass `--cache PATH` to select another
+directory and enable the vector tests. You can combine `--games` with
+`--opcodes` or `--cache PATH`.
 
 ## Cartridges
 
@@ -655,7 +656,7 @@ These optional images stay outside Git. Place the CRT files from
 [Stercore XD](https://github.com/C64CD/Stercore-XD-C64/tree/c550394),
 [Death Weapon](https://github.com/C64CD/Death-Weapon-C64/tree/4a2936e)
 and [Dead Test](https://github.com/c1570/c64-dead-test/tree/2ace2c0)
-in `games/extras` to include them in `./tests/extras.sh`. It checks
+in `games/extras` to include them in `python tests/extras.py`. It checks
 player movement in both games and reads the zero page, color RAM,
 4K RAM and CIA1 Timer A results from the diagnostic screen.
 
@@ -984,7 +985,7 @@ when benchmarking an unthrottled program, use a command such as
 host waits for input at READY. The monitor keeps running when a SYS
 program returns to READY with raster interrupts enabled.
 
-Run `./tests/timers.sh` after building the CLI. It tests the counters
+Run `python tests/timers.py` after building the CLI. It tests the counters
 directly and runs a generated machine-code PRG that installs interrupt
 handlers in RAM, checks timer readback, chains B to A and verifies that
 CIA2 can interrupt with ordinary IRQs disabled.
@@ -1007,7 +1008,7 @@ the 40 display fetches. The raster and CIA timers continue advancing.
 A stream of NOPs loses 1,075 CPU clocks per frame at a fixed scroll
 setting with the display enabled.
 
-Run `./tests/raster.sh` to check the eight scroll offsets, display enable
+Run `python tests/raster.py` to check the eight scroll offsets, display enable
 latch, read and write timing, CIA readback and two raster interrupts that
 split the image into three color bands. The scrolling shooter test checks
 that bus stalls actually occur during play while the score stays fixed.
@@ -1050,7 +1051,7 @@ The opposite timing trick, **line crunch**, cancels a scheduled fetch
 after the VIC has entered display state. It can advance the video
 counter by 40 while displaying the previous matrix contents.
 
-`./tests/raster.sh` checks CPU stalls and matrix data at 54 write timings,
+`python tests/raster.py` checks CPU stalls and matrix data at 54 write timings,
 cancellation across the line boundary, and eight complete active images
 per demo. Reference hashes use VICE 3.9 x64sc, PAL 6569R3, unfiltered,
 with a 320 by 200 crop starting at (32,35) in its 384 by 272 output.
@@ -1097,7 +1098,7 @@ that row. The PAL X counter wraps from 503 to 0, so values 504 through
 The [VIC-II reference](https://www.cebix.net/VIC-Article.txt) describes
 the special cycle-15 counter update in rule 7a of the sprite timing section.
 
-`./tests/raster.sh` checks writes on cycles 14, 15 and 16, all eight
+`python tests/raster.py` checks writes on cycles 14, 15 and 16, all eight
 slots, a screen page change between fetches, counter wrap and
 termination. It also compares every sprite pixel of the demo against
 the source bytes for eight consecutive frames.
@@ -1124,7 +1125,7 @@ frames, including borders, whether or not
 the program uses raster IRQs. At READY it shows live memory for editing
 and cursor blink.
 
-`./tests/raster.sh` checks the horizontal boundaries of color and scroll
+`python tests/raster.py` checks the horizontal boundaries of color and scroll
 changes, overlapping sprites, collision reads, and consecutive demo frames.
 
 ### Open borders and graphics fetches
@@ -1155,7 +1156,7 @@ cycle 15. Graphics fetches start on cycle 16, twelve dots before output.
 Text and bitmap bytes already fetched survive later memory writes.
 Horizontal fine scroll controls when the next byte enters the shifter.
 
-`./tests/raster.sh` checks adjacent clock values around the two horizontal
+`python tests/raster.py` checks adjacent clock values around the two horizontal
 comparisons, vertical openings, sprites, idle data, glyph and color RAM
 writes, and synchronization of the demo across frames. It also checks
 each sprite fetch phase, X writes on either side of a match, and the
@@ -1256,14 +1257,13 @@ JAM stops instruction execution until reset. Unstable instructions use a
 deterministic model, including a $EE constant for XAA and immediate LAX.
 Results can differ on physical chips.
 
-Run `./tests/opcodes.sh` to check 151 documented and 93 undocumented
+Run `python tests/opcodes.py` to check 151 documented and 93 undocumented
 opcodes against 2,440,000 [NMOS 6502 test cases](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224/6502/v1).
-The first run downloads the vectors to a temporary cache. Pass a directory
-as the first argument to keep them across runs. The harness compares final
+Pass an optional cache directory as the first argument. The harness compares final
 registers, flags, listed memory and total cycles. Individual bus accesses
 are outside its scope. Separate tests check each JAM and recovery on reset.
 
-`./tests/scroll.sh` also plays a temporary variant of the scrolling shooter.
+`python tests/scroll.py` also plays a temporary variant of the scrolling shooter.
 It checks that LAX and AXS execute repeatedly in the sprite sorting loop
 while the player moves and fires. To play that variant yourself, run
 

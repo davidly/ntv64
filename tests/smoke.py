@@ -2,6 +2,8 @@ import subprocess
 from pathlib import Path
 import os
 
+from support import device
+
 os.chdir(Path(__file__).resolve().parents[1])
 exe = str(Path.cwd() / ("ntv64.exe" if os.name == "nt" else "ntv64"))
 
@@ -35,3 +37,5 @@ with tempfile.TemporaryDirectory() as tmp:
         p = subprocess.run([exe,str(path)],input='',text=True,capture_output=True,timeout=3)
         assert p.returncode==1 and 'tokenized' in p.stderr, p
 print('C64 BASIC smoke tests passed.')
+
+device('cycles', 'mos6502.cxx', defines=('TEST_6502',))

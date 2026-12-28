@@ -3,7 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
+from support import device, root
+
+device('timers')
 code = bytearray([0x78])  # SEI
 
 
