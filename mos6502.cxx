@@ -880,7 +880,10 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             // JSR keeps the byte. The others discard it, even on I/O.
             tick(cycles,2-fetched);
             operand=readByte(pc+1,cycles,ins_6502[op].cycles-2);
-            if (op==0x08 || op==0x48) tick(cycles,1,1);
+            if (op==0x08 || op==0x48) {
+                // PHP samples V before a drive SO edge on the push clock.
+                if (op!=0x08 || !drive::running) tick(cycles,1,1);
+            }
             else {
                 // JSR and pulls read the current stack slot before moving S.
                 tick(cycles,1);
@@ -913,6 +916,7 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
         else if (op==0x93 || op==0x9b || op==0x9c || op==0x9e || op==0x9f)
             tick(cycles,ins_6502[op].cycles-2-fetched);
         else if (op==0x91 || op==0x99 || op==0x9d) tick(cycles,ins_6502[op].cycles-1-fetched);
+        else if (drive::running && (op==0x50 || op==0x70)) tick(cycles,1);
         else tick(cycles,ins_6502[op].cycles-fetched,writes[op]>>fetched);
 
         switch( op )  // switch on fixed opcodes to use a jump table
@@ -985,7 +989,7 @@ _rot_complete:
                 set_byte(address,op_rotate(op,val),cycles);
                 break;
             }
-            case 0x08: { op_php(); break; } // php
+            case 0x08: { op_php(); if (drive::running) tick(cycles,1,1); break; } // php
             case 0x10: val=!fNegative; goto _branch; // BPL
             case 0x30: val=fNegative;  goto _branch; // BMI
             case 0x50: val=!fOverflow; goto _branch; // BVC
@@ -996,6 +1000,9 @@ _rot_complete:
             case 0xf0: val=fZero;                    // BEQ
             {
 _branch:
+                // A byte-ready edge during the offset fetch affects the
+                // next overflow test, after this branch has sampled V.
+                if (drive::running && (op==0x50 || op==0x70)) tick(cycles,1);
                 // The offset is fetched even when the branch falls through.
                 int8_t offset=int8_t(get_byte(pc+1));
                 if (!val) break;

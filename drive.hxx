@@ -15,22 +15,42 @@ struct Via {
     uint16_t timer[2]{}, latch=0xffff;
     bool armed[2]{},pb7=true,t2Delay=false,t2Reload=false;
     unsigned t1Remaining=65537;
-    unsigned shiftClock=0;
+    unsigned shiftClock=0, shiftEdges=0, edgeDelay=0;
+    void timerShift() {
+        unsigned mode=r[11]&28;
+        if (!shiftEdges) return;
+        // The first falling edge outputs bit 7. Sample input on the
+        // following rising edge. A full byte takes sixteen T2 borrows.
+        if (mode==4) {
+            if (shiftEdges&1) r[10]=uint8_t((r[10]<<1)|1);
+        } else if (!(shiftEdges&1)) r[10]=uint8_t((r[10]<<1)|(r[10]>>7));
+        if (!--shiftEdges) {
+            if (mode==16) shiftEdges=16;
+            else r[13]|=4;
+        }
+    }
     void accessShift() {
         r[13]&=~4;
-        // ACR mode 6 shifts SR out using PHI2, MSB first.
-        shiftClock=(r[11]&28)==24 ? 17 : 0;
+        // Access acknowledges IFR2 without restarting a transfer in progress.
+        if (shiftClock || shiftEdges) return;
+        // ACR modes 2 and 6 use the system clock for input and output.
+        unsigned mode=r[11]&28;
+        if (mode==4 || mode==16 || mode==20) shiftEdges=16;
+        shiftClock=(mode==8 || mode==24) ? 17 : 0;
     }
     bool irq() const { return r[13]&r[14]&127; }
     void ca1(bool high) { if (high==bool(r[12]&1)) r[13]|=2; }
     void advance(unsigned n,bool holdT1=false) {
-        // The output bit recirculates into bit zero every other
-        // clock. IFR2 is visible one clock after the eighth shift.
+        // Output recirculates on falling edges. Input samples CB2
+        // high on rising edges, one clock later. Both finish at 17.
         if (shiftClock) {
+            bool input=(r[11]&28)==8;
             unsigned steps=std::min(n,shiftClock);
             while (steps--) {
                 --shiftClock;
-                if (shiftClock&1) r[10]=uint8_t((r[10]<<1)|(r[10]>>7));
+                if (input) {
+                    if (shiftClock<16 && !(shiftClock&1)) r[10]=uint8_t((r[10]<<1)|1);
+                } else if (shiftClock&1) r[10]=uint8_t((r[10]<<1)|(r[10]>>7));
                 if (!shiftClock) r[13]|=4;
             }
         }
@@ -55,16 +75,20 @@ struct Via {
         }
         if (!(r[11]&32) && n) {
             if (t2Delay) { --n; t2Delay=false; }
-            if ((r[11]&28)==16) {
-                // In free-running shift mode T2 reloads the low byte
+            unsigned mode=r[11]&28;
+            if (mode==4 || mode==16 || mode==20) {
+                // In T2 shift modes the low byte reloads
                 // after each borrow. The high byte counts those borrows.
                 while (n--) {
+                    // The shift clock follows the low-byte borrow by two clocks.
+                    if (edgeDelay && !--edgeDelay) timerShift();
                     if (t2Reload) {
                         timer[1]=(timer[1]&0xff00)|r[8];
                         t2Reload=false;
                     } else {
                         if (!timer[1] && armed[1]) { r[13]|=32; armed[1]=false; }
                         t2Reload=uint8_t(timer[1])==0;
+                        if (t2Reload && shiftEdges) edgeDelay=2;
                         --timer[1];
                     }
                 }
@@ -116,7 +140,7 @@ struct Via {
         }
         case 10:accessShift(); break;
         case 11:
-            if ((r[11]^v)&28) shiftClock=0;
+            if ((r[11]^v)&28) shiftClock=shiftEdges=edgeDelay=0;
             // The clock source change reaches T2 on the following cycle.
             if ((r[11]^v)&32) {
                 if (v&32) {
@@ -143,7 +167,12 @@ inline int64_t balance=0;
 inline std::array<std::vector<uint8_t>,43> tracks;
 struct RawTrack {
     std::vector<uint8_t> data,speeds;
-    unsigned zone=0;
+    // A uniform track makes one revolution in 200000 drive clocks.
+    // Accumulate its byte length per clock and consume 200000/8 per bit.
+    // An explicit speed map instead specifies quarter clocks per bit.
+    unsigned period(unsigned i) const {
+        return speeds.empty() ? 25000u : 16u-((speeds[i/4]>>(2*(i%4)))&3);
+    }
 };
 inline std::array<RawTrack,84> rawTracks;
 inline bool rawDisk=false;
@@ -459,8 +488,7 @@ inline bool insertG64(std::istream& file) {
         auto& t=next[i];
         t.data.assign(b.begin()+pos,b.begin()+pos+length);
         size_t speed=offset(12+4*(count+i));
-        if (speed<4) t.zone=unsigned(speed);
-        else {
+        if (speed>=4) {
             unsigned n=(length+3)/4;
             if (speed<start || speed>b.size() || n>b.size()-speed) return false;
             t.speeds.assign(b.begin()+speed,b.begin()+speed+n);
@@ -522,10 +550,17 @@ inline void byteReady() {
 inline void readRaw(unsigned clocks) {
     // Keep the spindle moving through blank half-tracks. Preserve the
     // angular position when the next track has a different bit count.
-    bool blank=rawTracks[halftrack-2].data.empty();
+    const auto& to=rawTracks[halftrack-2];
+    bool blank=to.data.empty();
     if (!blank && spinning!=halftrack) {
-        size_t old=rawTracks[spinning-2].data.size();
-        if (old) position=unsigned(uint64_t(position)*rawTracks[halftrack-2].data.size()/old);
+        const auto& from=rawTracks[spinning-2];
+        if (!from.data.empty()) {
+            position%=unsigned(from.data.size()*8);
+            unsigned before=from.period(position/8);
+            uint64_t angle=(uint64_t(position)*before+bitPhase)*to.data.size()/from.data.size();
+            position=unsigned(angle/before);
+            bitPhase=unsigned(angle%before)*to.period(position/8)/before;
+        }
         spinning=halftrack;
     }
     auto& t=rawTracks[spinning-2];
@@ -534,14 +569,13 @@ inline void readRaw(unsigned clocks) {
         byte=shift=bitCount=ones=0;
         if (t.data.empty()) return;
     }
-    bitPhase+=4*clocks;
+    uint64_t elapsed=bitPhase+uint64_t(clocks)*(t.speeds.empty()?t.data.size():4);
     for (;;) {
         position%=unsigned(t.data.size()*8);
         unsigned i=position/8;
-        unsigned zone=t.speeds.empty()?t.zone:(t.speeds[i/4]>>(2*(i%4)))&3;
-        unsigned period=16-zone;
-        if (bitPhase<period) return;
-        bitPhase-=period;
+        unsigned period=t.period(i);
+        if (elapsed<period) { bitPhase=unsigned(elapsed); return; }
+        elapsed-=period;
         if (blank || settle) { ++position; continue; }
         unsigned bit=(t.data[i]>>(7-position%8))&1;
         ++position;
@@ -557,6 +591,13 @@ inline void readRaw(unsigned clocks) {
     }
 }
 inline void advance(unsigned n) {
+    // The last settling clock is the first readable clock. A CPU
+    // instruction spanning it must not expose earlier bits or bytes.
+    if (settle>1 && n>=settle) {
+        unsigned muted=settle-1;
+        advance(muted);
+        n-=muted;
+    }
     // A raster interrupt can stretch the talker handshake past the
     // DOS end-of-information timeout. Discount just the interrupted
     // interval for the ROM listener. Uploaded loaders keep real time.

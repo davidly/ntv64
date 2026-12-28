@@ -226,7 +226,9 @@ drop a G64 or D64 onto a monitor already running the 1541 to exchange disks.
 
 G64 images are read-only. The drive follows the recorded bits through
 the end of each track and back to its start, detects sync, and assembles bytes
-at arbitrary bit offsets. It accepts half-tracks and speed maps. The
+at arbitrary bit offsets. It accepts half-tracks and speed maps. A track
+with a single speed code takes 200,000 drive clocks per revolution (300 rpm).
+Explicit speed maps set the bit timing for each group of four bytes. The
 tests include a shifted directory and program, a custom track at 35.5
 and serial startup of seven games on temporary G64 images. The optional
 VICE suite checks 35-, 40- and 42-track scanning, speed and alignment.

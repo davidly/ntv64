@@ -52,8 +52,7 @@ static void compareSync() {
         auto& track=tracks[18];
         track={0x55,255,255,255,255,255,0x52,0x55};
         auto& raw=rawTracks[34];
-        raw.speeds.clear();
-        raw.zone=zone;
+        raw.speeds.assign(2,uint8_t(zone*0x55)); // Eight-byte speed-map fixture
         raw.data.resize(track.size());
         std::vector<unsigned> expected;
         for (unsigned offset=0;offset<=8;++offset) {
@@ -80,10 +79,85 @@ static void compareSync() {
     puts("1541 D64 and rotated G64 sync and byte-ready timing passed");
 }
 
+// The whole track passes the head in 200 ms, even when the last
+// gap is longer or shorter than the nominal density would suggest.
+static void uniformTiming() {
+    using namespace drive;
+    rawDisk=true;
+    for (int size:{6250,6666,7142,7692}) for (int delta:{-50,0,50}) {
+        powerOn(nullptr);
+        auto& t=rawTracks[34];
+        t.speeds.clear();
+        t.data.assign(size+delta,0x55);
+        t.data.back()=0x42;
+        write(0x1c00,4);
+        write(0x1c0c,0xee);
+        for (int turn=0;turn<3;++turn) {
+            advance(199999);
+            assert(position==8*t.data.size()-1 && byte==0x55);
+            processor.fOverflow=false;
+            advance(1);
+            assert(!position && !bitPhase && processor.fOverflow && byte==0x42);
+        }
+    }
+    // Step between two uniform tracks at a fractional bit position.
+    advance(12345);
+    rawTracks[35].data.assign(6666,0x55);
+    rawTracks[35].speeds.clear();
+    halftrack=37;
+    advance(200000-12345);
+    assert(!position && !bitPhase);
+    rawDisk=false;
+    puts("1541 uniform G64 rotation and fractional head position passed");
+}
+
+// A motor stop freezes the spindle. During settling the spindle runs
+// but a CPU slice crossing the boundary must not deliver a stale byte.
+static void settleTiming() {
+    using namespace drive;
+    for (bool raw:{false,true}) for (unsigned zone=0;zone<4;++zone) {
+        unsigned period=32-2*zone;
+        for (unsigned delay=1;delay<=7;++delay) {
+            auto run=[&](unsigned slice) {
+                powerOn(nullptr);
+                rawDisk=raw;
+                tracks[18].assign(8,0x55);
+                rawTracks[35]={tracks[18],{uint8_t(zone*0x55),uint8_t(zone*0x55)}};
+                write(0x1c02,0x6f);
+                write(0x1c0c,0xee);
+                unsigned port=zone<<5;
+                write(0x1c00,port|4);
+                write(0x1c00,port|5);
+                assert(halftrack==37 && settle==3000);
+                advance(2996);
+                write(0x1c00,port|1);
+                auto pos=position;
+                advance(1);
+                assert(pos==position && settle==3);
+                write(0x1c00,port|5);
+                phase=period-delay;
+                bitPhase=(period/2-1)*4;
+                bitCount=7;
+                processor.fOverflow=false;
+                for (unsigned i=0;i<7;i+=slice) advance(slice);
+                return std::array<unsigned,7>{position,phase,bitPhase,bitCount,byte,sync,processor.fOverflow};
+            };
+            auto single=run(1);
+            assert(single==run(7));
+            if (!raw) assert(single.back()==(delay>=3));
+        }
+    }
+    rawDisk=false;
+    powerOn(nullptr);
+    puts("1541 motor stop, restart and settling across CPU slices passed");
+}
+
 int main() {
     using namespace drive;
     rawTiming();
     compareSync();
+    uniformTiming();
+    settleTiming();
     // Alternate two independent save overlays and reopen each from
     // disk before checking the previous generation, including the last.
     const char *paths[]={"swapA.d64","swapB.d64"};

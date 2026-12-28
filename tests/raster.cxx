@@ -3112,6 +3112,37 @@ int main() {
     for (int line=51;line<251;++line)
         assert(image[dot(line,160)]==(line<=99 ? 2 : line<151 ? 3 : 4));
     puts("Split screen passed: two raster handlers, 200 sampled rows");
+    // CLV followed by PHP or BVC in a 19-clock loop on a uniform
+    // track (x64sc 3.9, zone 0) captures two or one SO phases per
+    // revolution of the sampling pattern. Sweep every phase directly.
+    for (unsigned zone=0;zone<4;++zone) {
+        unsigned period=32-2*zone;
+        for (int op:{0x08,0x50,0x70}) {
+            unsigned hits=0;
+            for (unsigned edge=1;edge<=period;++edge) {
+                drive::powerOn(dos1541Rom);
+                drive::tracks[18].assign(8,0x55);
+                drive::balance=7LL*machine::clockHz;
+                drive::catchUp();
+                auto& chip=drive::processor;
+                chip.pc=0x200;
+                drive::ram[0x200]=op;
+                drive::ram[0x201]=2;
+                drive::write(0x1c0c,0xee);
+                drive::write(0x1c00,4|(zone<<5));
+                drive::phase=period-edge;
+                drive::balance=3LL*machine::clockHz;
+                drive::catchUp();
+                bool observed=op==8 ? (drive::ram[0x1fd]&64)!=0 :
+                              (chip.pc==0x204)==(op==0x70);
+                hits+=observed;
+                assert(observed==(edge<=(op==8 ? 2u : 1u)));
+                assert(chip.fOverflow==(edge<=3-drive::balance/machine::clockHz));
+            }
+            assert(hits==(op==8 ? 2u : 1u));
+        }
+    }
+    puts("1541 byte-ready sampling on PHP, BVC and BVS passed");
     // STA $1800 must leave the serial port unchanged until cycle four.
     std::vector<uint8_t> blank(683*256);
     drive::mount(blank.data(),dos1541Rom);
