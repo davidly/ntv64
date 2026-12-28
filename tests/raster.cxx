@@ -2929,7 +2929,8 @@ static void ntscSpriteWrapTests() {
     };
     const int anchors[][4]={{365,380,388,400},{410,426,442,458}};
     unsigned checked=0;
-    for (auto& sweep:sweeps) for (int pattern=0;pattern<=(sweep.multi && !sweep.farBorder);++pattern)
+    for (auto& sweep:sweeps)
+    for (int pattern=0;pattern<(sweep.multi && !sweep.farBorder ? 2 : 1);++pattern)
     for (int i=0;i<8;++i) for (int j=0;j<4;++j) {
         // Both nonzero multicolor pairs must collide, including shared color 01.
         bool lowPair=pattern || (sweep.multi && sweep.farBorder);

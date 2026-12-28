@@ -24,9 +24,11 @@ static void test2048(SDL_Window *window,unsigned ms) {
         since=ms;
     };
     check(ms<90000,"timeout");
+    // D018 bit 0 reads high and is not part of either address.
+    int pointers=memory[0xd018]&0xfe;
     if (stage==done) {
         if (!waiting) return;
-        check(onScreen("READY.") && memory[0xd018]==0x14 &&
+        check(onScreen("READY.") && pointers==0x14 &&
               memory[0x314]==0x31 && memory[0x315]==0xea,"restore KERNAL");
         puts("New game, quit and return to BASIC passed");
         exit(0);
@@ -39,7 +41,7 @@ static void test2048(SDL_Window *window,unsigned ms) {
     int tiles=16-std::count(board,board+16,0);
     switch (stage) {
         case title:
-            check(onScreen("START GAME") && memory[0xd018]==0x1c,"RAM font title");
+            check(onScreen("START GAME") && pointers==0x1c,"RAM font title");
             initialColor=memory[0xd80a];
             stage=animation;
             break;

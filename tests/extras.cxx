@@ -667,13 +667,15 @@ static void rex() {
     check(memory[0xd015]==127 && memory[0xd001]==206,"intro finished");
     press(SDLK_f);
     // C-Rex reads CIA1 tenths and seconds to vary obstacle spacing.
-    advanceFrames(160);
+    // The first collision is at score 170. Jump at 154 and keep
+    // the landing check at 249 before hitting the next obstacle.
+    advanceFrames(145);
     press(SDLK_w,30);
     check(memory[0xd001]<180 && memory[0xd003]==memory[0xd001],"jump over cactus");
-    advanceFrames(50);
+    advanceFrames(65);
     check(memory[0xd001]==206 && hasText("000249"),"land before next cactus");
     advanceFrames(240);
-    check(memory[0xd001]==206 && hasText("NO INTERNET CONNECTION.") && hasText("000289"),
+    check(memory[0xd001]==206 && hasText("NO INTERNET CONNECTION.") && hasText("000313"),
           "landing, collision and score");
     puts("C-Rex Offline passed");
 }
