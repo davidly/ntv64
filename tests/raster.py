@@ -1,4 +1,4 @@
-"""Build the PAL demos away from the user's games and run both hardware tests."""
+"""Build the VIC-II demos away from the user's games and run both hardware tests."""
 import runpy
 import shutil
 
@@ -227,7 +227,219 @@ with workspace() as tmp:
                 name = f'edge{clock}'
                 build(name, change=(0x16, clock))
                 print(f'games/{name}.prg {expected:x}', file=manifest)
-    for clock in (14, 25, 36, 54):
-        build(f'ntsc{clock}', change=(0x16, clock), ntsc=True)
+    # x64sc 3.9, NTSC 6567R8, unfiltered 384x200 starting at (0,23).
+    # Keep the side borders in the comparison, including open-border pixels.
+    ntsc = {
+        0x16: (
+            0x34fdf214b85f323e, 0x34fdf214b85f323e, 0x34fdf214b85f323e, 0x22471aed043f776f,
+            0x22471aed043f776f, 0x22471aed043f776f, 0x22471aed043f776f, 0x22471aed043f776f,
+            0x71c36b07e9d91b93, 0x71c36b07e9d91b93, 0x71c36b07e9d91b93, 0x5ade2923b2d4d2d0,
+            0x85074ee610f9eade, 0x85074ee610f9eade,
+        ),
+        0x1b: (
+            0xccded5048f551347, 0xccded5048f551347, 0xcb77fcff47783b29, 0x4cc25762f83aad85,
+            0x4d23102b8253040d, 0x882fed1339c48281, 0x882fed1339c48281, 0x882fed1339c48281,
+        ),
+        0x1c: (
+            0xbf2f3d6dd55f69c4, 0xbf2f3d6dd55f69c4, 0x00faa02e3d01fe60, 0x2a2eb6c63f6614e4,
+            0x781da19aa0db0e1b, 0x4917fdeefe28ba69, 0x4917fdeefe28ba69, 0x4917fdeefe28ba69,
+        ),
+        0x1d: (
+            0x745b638a9dd3f456, 0x745b638a9dd3f456, 0x9889155f034e091b, 0x37d1f9f2c1ba1e8e,
+            0x98cb6b2c1e21749f, 0x91c740a28f985a4d, 0x91c740a28f985a4d, 0x91c740a28f985a4d,
+        ),
+        0x27: (
+            0xd493e035d56e5f1e, 0xd493e035d56e5f1e, 0xd493e035d56e5f1e, 0x1feb7e19c7c985c4,
+            0x5a8a7b83413e9790, 0x5f0e2c4971c310a6, 0x5f0e2c4971c310a6, 0x5f0e2c4971c310a6,
+        ),
+    }
+    multiplex = (
+        0xc170e8064fe4632b, 0xbf00442bbf536b38, 0x383be3c8cdfcd0fe,
+        0x78c454f32ddf166b, 0xe199771cf95e9f01, 0xe940f200529351cc,
+        0x72ffe2e3ea6b4f45, 0x6d709f9e7b0af51c, 0xb626ce4b4091a455,
+    )
+    with (games / 'ntsc.txt').open('w') as manifest:
+        def probe(name, change, expected, **kwargs):
+            build(name, change=change, ntsc=True, **kwargs)
+            print(f'games/{name}.prg {expected:x}', file=manifest)
+
+        for reg, hashes in ntsc.items():
+            clocks = (14,15,16,17,18,19,25,36,53,54,55,56,57,58) if reg == 0x16 else range(27,35)
+            for clock, expected in zip(clocks, hashes):
+                probe(f'ntsc{reg}_{clock}', (reg, clock), expected)
+        # Write on clocks 53..58 of the Y match line. The two
+        # registers have distinct results at the clock-56 boundary.
+        early = 0xcea186e1300596b8
+        for reg, boundary, late in ((0x15, 0xbeddc021ece7920e, 0x7e9679f20e4415b5),
+                                    (0x17, 0x87d0e2915f7d84f8, 0x87d0e2915f7d84f8)):
+            for clock, expected in enumerate((early, early, early, boundary, late, late), 53):
+                probe(f'expand{reg}_{clock}', (reg, clock), expected)
+        for x, expected in enumerate(multiplex, 1):
+            probe(f'mux{x}', (0x1c, 30), expected, mux=x*24)
+        for color, expected in ((3, 0x048cb1df1ac63d70), (7, 0xdd145f5278e8da58),
+                                (14, 0x3c1d4420c02518b8)):
+            probe(f'ntscColor{color}', (0x16, 56), expected, edge_color=color)
+
+        # RSEL changes near the left edge and across the line boundary.
+        clocks = (14,15,16,17,18,19,60,61,62,63,64,65,66,67)
+        borders = {
+            (51,0x33): [0x7e9679f20e4415b5]*14,
+            (51,0x3b): [0x44e31c36c9b25e25]*6 + [0x42bf398e8530fa9d]*8,
+            (247,0x33): [0x44e31c36c9b25e25]*14,
+            (247,0x3b): [0x42bf398e8530fa9d]*3 + [0x1b2f862acf33700d]*8 + [0x7e9679f20e4415b5]*3,
+        }
+        for (y, initial), hashes in borders.items():
+            for clock, expected in zip(clocks, hashes):
+                probe(f'rows{y}_{initial}_{clock}', None, expected,
+                      vertical=(y,initial), clock=clock)
+
+        # Cancel Y expansion on five successive lines, including
+        # the clock-15 sprite crunch and the next DMA request.
+        clocks = (11,12,13,14,15,16,17,18,19,53,54,55,56,57,58)
+        for row, hashes in enumerate((
+            [0x6717ae0eae84aae7]*4 + [0x29bf7a96084b51b4]*1 + [0xcea186e1300596b8]*4 + [0x26831fa993249c76]*6,
+            [0x26831fa993249c76]*9 + [0x855ae86307eca2e6]*6,
+            [0x855ae86307eca2e6]*4 + [0x4d4e19fff1d67086]*1 + [0xcea186e1300596b8]*4 + [0x563d2591fb7b85e]*6,
+            [0x563d2591fb7b85e]*9 + [0x6876e2f07bb7a211]*6,
+            [0x6876e2f07bb7a211]*4 + [0x6e298c11c04c4da4]*1 + [0xcea186e1300596b8]*4 + [0x340a9ad578e7652e]*6,
+        )):
+            for clock, expected in zip(clocks, hashes):
+                probe(f'cancel{row}_{clock}', (0x17,clock), expected, cancel_y=row)
+
+        # Pulse CSEL near the right edge. The second STA follows a
+        # JMP, a variable delay and LDA. Sprite DMA can stall the CPU.
+        for clock, hashes in enumerate((
+            (0xaad02e80ed501295, 0xaad02e80ed501295, 0x19e4cc65db20f054, 0x22471aed043f776f),
+            (0xaad02e80ed501295, 0xaad02e80ed501295, 0x22471aed043f776f, 0x22471aed043f776f),
+            (0x95c3ebad45109064, 0x95c3ebad45109064, 0x95c3ebad45109064, 0x95c3ebad45109064),
+            (0x5ced470d5e39a824, 0x5ced470d5e39a824, 0xdbf162e2f6d19262, 0xdbf162e2f6d19262),
+            (0x5ced470d5e39a824, 0x2091f5fd847c9811, 0xdbf162e2f6d19262, 0xdbf162e2f6d19262),
+        ), 54):
+            for wait, expected in zip((4,8,12,16), hashes):
+                probe(f'csel{clock}_{wait}', (0x16, clock), expected, restore_delay=wait)
+
+        # Change either shared sprite color while both sprites are multicolor.
+        for reg, hashes in enumerate((
+            (0xd050dcfaf32bc67d, 0xd050dcfaf32bc67d, 0xd050dcfaf32bc67d, 0xd050dcfaf32bc67d,
+             0x6808323c793c8c0, 0x1ea72e662ee95d26, 0x6636634eef287ed3, 0x6636634eef287ed3,
+             0x6636634eef287ed3, 0x6636634eef287ed3),
+            (0xfec6643f90ff5fb, 0xfec6643f90ff5fb, 0xfec6643f90ff5fb, 0xfec6643f90ff5fb,
+             0xfec6643f90ff5fb, 0xaa7929ed4cb51717, 0x8a0214679fbc19f0, 0xa2676ee3d27dbcff,
+             0xa2676ee3d27dbcff, 0xa2676ee3d27dbcff),
+        ), 0x25):
+            for clock, expected in enumerate(hashes, 26):
+                probe(f'shared{reg}_{clock}', (reg, clock), expected)
+
+        # Sweep all eight dot phases of a clock-30 write.
+        for reg, hashes in zip((0x1b,0x1c,0x1d,0x27), (
+            (0xe4ba4b3ba984e1af, 0x71cf33adb429185b, 0x9dbdbf538e557886, 0x4cc25762f83aad85,
+             0x720ccd21ff9cca9e, 0x9cce904cc96fd36e, 0x8cc1d932886c83a8, 0x6ef6373074e353a7),
+            (0xe4cf5bd1b93d9cdd, 0xc7cd690e9b0abcc4, 0x2b4ea095966669e5, 0x2a2eb6c63f6614e4,
+             0x848d7259ac4ad152, 0xef82efbb812f5a96, 0x4afb0ebbddbdfa45, 0xdd090f22a0399926),
+            (0xb6f4550951ab3fa6, 0xbae40d72f7c9ff0b, 0x2d102e1eab3380a2, 0x37d1f9f2c1ba1e8e,
+             0x9bef90d9253faaab, 0x5264e6799954c70, 0xe0c28b6847a11b69, 0xf4766a3f1068a8b7),
+            (0xb16a2c5e14b2aa78, 0x455d9f8bbcb908ab, 0xcdb9d7ba80c1be14, 0x1feb7e19c7c985c4,
+             0xe1087b8922b26c43, 0x6ea779238136f93f, 0x69d9625e3d638c87, 0xcdd258bb93e9b164),
+        )):
+            for x, expected in enumerate(hashes, 117):
+                probe(f'dot{reg}_{x}', (reg, 30), expected, sprite_x=x)
+
+        # Move sprite 0 across the beam in either direction, just before
+        # and after the X comparator reaches 120 and 128.
+        for x, hashes in zip((119,120,127,128), (
+            (0xf53625def90f77, 0xf53625def90f77, 0xf53625def90f77, 0x7cf3c18532145dc3,
+             0x7cf3c18532145dc3, 0x7cf3c18532145dc3),
+            (0x7bcf7d76130d369, 0xbba16a861279878a, 0xbba16a861279878a, 0x16f026d511db5263,
+             0xa824c71781800d45, 0xa824c71781800d45),
+            (0xd88107da35d29b1, 0xd39ce01cb362bd85, 0xd39ce01cb362bd85, 0xb1f5979055aa918d,
+             0xcbd9399767592230, 0xcbd9399767592230),
+            (0xb5d550e52eb4b2a8, 0xb5d550e52eb4b2a8, 0x976abd18c0df95d8, 0xa90026bcb6b0c400,
+             0xa90026bcb6b0c400, 0xf27a6c66d8ab95aa),
+        )):
+            for start, end, values in ((x,144,hashes[:3]), (144,x,hashes[3:])):
+                for clock, expected in enumerate(values, 28):
+                    probe(f'move{start}_{end}_{clock}', (0, clock), expected,
+                          sprite_x=start, move_x=end)
+
+        # Write YSCROLL with DEC and INC during matrix fetches and the
+        # transition to sprite DMA. Clocks are before sprite stalls.
+        times = (11,12,13,14,15,16,23,50,53,54,55,56,57,58,59,63,64,65)
+        dec = {
+            0: (
+                0x7e9679f20e4415b5, 0xd1aa9207b720c15d, 0xaeaf652a2f9d9b4d,
+                0xaaead48c1582dce5, 0x691b3f9ef1d14efd, 0xca80049a0e52cc75,
+                0xf38a4c500ef6beb5, 0x73a45b9d1128ad23, 0x491578c4abb3957b,
+                0x93fcb2e94f3284c1, 0x93fcb2e94f3284c1, 0x93fcb2e94f3284c1,
+                0x93fcb2e94f3284c1, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0x718e85ab564c6aa5,
+            ),
+            1: (
+                0xca80049a0e52cc75, 0x5665d3616bee08c1, 0xe917bdf811539e63,
+                0x24e10c6a8f42acd9, 0xa4d9cacdd006999d, 0x7445e6b2cde03bf3,
+                0x9a05e1ecac646697, 0x93fcb2e94f3284c1, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0x718e85ab564c6aa5, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+            ),
+            8: (
+                0xca80049a0e52cc75, 0x5665d3616bee08c1, 0xe917bdf811539e63,
+                0x24e10c6a8f42acd9, 0xa4d9cacdd006999d, 0x7445e6b2cde03bf3,
+                0x9a05e1ecac646697, 0x93fcb2e94f3284c1, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+                0xe0228ab3f06dd369, 0xe0228ab3f06dd369, 0xe0228ab3f06dd369,
+            ),
+            255: (
+                0xdcc73724367ccc4d, 0x2b15f31920907165, 0x7721dbb95b8b449d,
+                0x7ec1bf670db4aeb9, 0x4e9963e69d2591a3, 0xb0794aeef8e27611,
+                0xd0a0976bf4745477, 0xd014b52170551761, 0xd014b52170551761,
+                0xd014b52170551761, 0xd014b52170551761, 0xd014b52170551761,
+                0xd014b52170551761, 0xd014b52170551761, 0xd014b52170551761,
+                0xd014b52170551761, 0xd014b52170551761, 0xd014b52170551761,
+            ),
+        }
+        dec[128] = dec[8]
+        for mask, hashes in dec.items():
+            assert len(hashes) == len(times)
+            for clock, expected in zip(times, hashes):
+                for op, reference in ((0xce, expected), (0xee, 0xb9d1d6a295fd0da1)):
+                    name = f'ntscRmw{mask}_{op}_{clock}'
+                    build(name, clock-14, op, mask, ntsc=True)
+                    print(f'games/{name}.prg {reference:x}', file=manifest)
+        modes = {
+            0x1b: (
+                0xa4a29e77ee0b05d5, 0xa4a29e77ee0b05d5, 0x7006b8372729d03b,
+                0x61a4c35d9758eb4f, 0xa7b6ceefa26adf16, 0x8de68bc4ced49d48,
+                0x9bfaf54d5bba1d29, 0xc7239339bba706a1, 0xc7239339bba706a1,
+            ),
+            0x5b: (
+                0xd30838bff84ee6fd, 0xd30838bff84ee6fd, 0x7800cdc8716e2c4f,
+                0xe3ac4ad9dd3eab1f, 0xa659762f8f97928e, 0xd8acccb35a9b67e4,
+                0x26da5db851cb74e9, 0xb09e2ff269976e35, 0xb09e2ff269976e35,
+            ),
+            0x7b: (
+                0xb18110a0fd0172b5, 0xb18110a0fd0172b5, 0x7d054bcbd3bf9d62,
+                0x12f91ce08fb00fc0, 0x27d57d08ad7f6cd1, 0x79f3547fe20ac979,
+                0x3cf5c527ec5fe4ea, 0x0408c694c3cece11, 0x0408c694c3cece11,
+            ),
+        }
+        for mode, hashes in modes.items():
+            for clock, expected in zip((14,16,17,32,54,55,56,57,58), hashes):
+                name = f'ntscMode{mode}_{clock}'
+                build(name, mode=mode, clock=clock, ntsc=True)
+                print(f'games/{name}.prg {expected:x}', file=manifest)
+        # Zero selects the full-screen FLI program.
+        for lines, expected in (
+            (0, 0x669cd598ab1ddf1b),
+            (1, 0xfc2b93097bab5a61),
+            (2, 0x40d0968bd878ba01),
+            (7, 0x21dc7fec9e320aa5),
+            (8, 0xbb4cd3d0071f6aa5),
+            (17, 0xf1096400a4fe5dc1),
+            (32, 0xd518cfbca46e9c75),
+        ):
+            name = f'ntscFld{lines}'
+            build(name, fld=lines, ntsc=True)
+            print(f'games/{name}.prg {expected:x}', file=manifest)
     for name in ('raster', 'cartridge'):
         device(name, 'mos6502.cxx', sdl=True, cwd=tmp)

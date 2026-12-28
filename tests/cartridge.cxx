@@ -103,6 +103,19 @@ static void expansion() {
     store(0xdf01,0x90);
     for (int i=0;i<16 && reu::active;++i) cpu.emulate(8192);
     assert(!reu::active && reu::ram[65535]==6 && reu::ram[65536]==0);
+    // DMA can exchange physical RAM beneath the 6510 registers
+    // without changing the CPU port or switching out I/O.
+    store(0,0x2f);
+    store(1,0x35);
+    auto lo=memory[0],hi=memory[1];
+    reu::ram[0]=0xff;
+    reu::ram[1]=0;
+    setup(0,0,2);
+    store(0xdf01,0x92);
+    finish(4);
+    assert(reu::ram[0]==lo && reu::ram[1]==hi);
+    assert(memory[0]==255 && memory[1]==0);
+    assert(banking::peek(0)==0x2f && banking::peek(1)==0x35);
     reu::reset(false);
     puts("1750 REU stash, fetch, swap, verify, IRQ, autoload and fixed addresses passed");
 }
@@ -142,8 +155,8 @@ static void freezerTests() {
     for (unsigned type:{1u,3u,20u}) {
         assert(mount(banks(type,4)));
         reset();
-        memory[0]=0x2f;
-        memory[1]=0x37;
+        banking::direction=0x2f;
+        banking::latch=0x37;
         memory[0x8000]=0xab;
         if (type==1) {
             assert(cart::mode==cart::Low && peek(0x8000)==0x10);
@@ -248,23 +261,23 @@ int main() {
 #endif
     assert(mount(low));
     reset();
-    memory[0]=0x2f;
-    memory[1]=0x37;
+    banking::direction=0x2f;
+    banking::latch=0x37;
     store(0x8000,42);
     assert(peek(0x8000)==0x51 && peek(0xa000)==basicRom[0]);
     assert(vic::source(0x0000)==memory);
-    memory[1]=0x36;
+    banking::latch=0x36;
     assert(peek(0x8000)==42);
     auto both=header(0,0,0)+chip(0,0x8000,0x52)+chip(0,0xa000,0x53);
     assert(mount(both));
     store(0xa000,43);
     assert(peek(0x8000)==42 && peek(0xa000)==0x53);
-    memory[1]=0x37;
+    banking::latch=0x37;
     assert(peek(0x8000)==0x52);
-    memory[1]=0x31;
+    banking::latch=0x31;
     assert(peek(0xa000)==43 && peek(0xd000)==vic::hiddenRAM[0xd000]);
     assert(mount(header(0,0,0)+chip(0,0x8000,75,16384)));
-    memory[1]=0x37;
+    banking::latch=0x37;
     assert(peek(0xbfff)==75);
 
     auto high=chip(0,0xe000,0x54);
@@ -273,7 +286,7 @@ int main() {
     assert(mount(header(0,1,0)+high));
     reset();
     assert(cpu.pc==0xe123 && !banking::kernal());
-    memory[0]=255; memory[1]=0;
+    banking::direction=255; banking::latch=0;
     assert(banking::io() && peek(0x8000)==255 && peek(0xe000)==0x54);
     store(0x1000,5);
     assert(!memory[0x1000] && peek(0x1000)==255);

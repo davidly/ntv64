@@ -28,6 +28,16 @@ def read(address, value, description):
 
 
 store(0xc000, 0)
+# Changing the output latch while pins are inputs must leave their
+# previously driven values intact until they are outputs again.
+for driven, pins in ((0, 0x17), (0x55, 0x57), (0xaa, 0x9f), (255, 0xdf)):
+    store(0, 255)
+    store(1, driven)
+    store(0, 0)
+    store(1, driven ^ 255)
+    read(1, pins, 'retained processor port inputs')
+    store(0, 255)
+    read(1, driven ^ 255, 'processor port output latch')
 store(0, 0x2f)
 store(1, 0x37)
 # CIA2 PA6/7 read the IEC bus, not the previous output latch.
@@ -64,7 +74,7 @@ for pins in range(8):
     store(1, 0x30 | pins)
     read(0xa000, basic[0] if pins & 3 == 3 else 0x51, f'BASIC map {pins}')
     read(0xe000, kernal[0] if pins & 2 else 0x52, f'KERNAL map {pins}')
-    expected = [0x53, chars[32], chars[32], chars[32], 0x53, 5, 5, 5]
+    expected = [0x53, chars[32], chars[32], chars[32], 0x53, 0xf5, 0xf5, 0xf5]
     read(0xd020, expected[pins], f'I/O map {pins}')
 
 store(1, 0x30)
@@ -103,7 +113,7 @@ store(0xd01a, 0)
 read(0xc001, 1, 'RAM raster interrupt vector')
 store(0xdc0d, 0x81)
 store(1, 0x37)
-read(0xd020, 5, 'border register preserved')
+read(0xd020, 0xf5, 'border register preserved')
 store(0xba, 0)
 code.extend([0x58, 0x60])
 image[0x810:0x810+len(code)] = code

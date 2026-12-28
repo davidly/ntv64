@@ -148,6 +148,16 @@ static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
     if (a>=0xdf00 && a<=0xdfff && reu::enabled && banking::io())
         return reu::read(a&31);
     if (a<0xd000 || a>=0xde00 || !banking::io()) return banking::peek(a);
+    if (a<0xd400) {
+        // The VIC decodes only A0..A5. Unconnected bits read high.
+        a&=0xd03f;
+        if (a>=0xd02f) return 0xff;
+        if (a>=0xd020) return memory[a]|0xf0;
+        if (a==0xd016) return memory[a]|0xc0;
+        if (a==0xd018) return memory[a]|1;
+    }
+    if (a>=0xd800 && a<0xdc00)
+        return (memory[a]&15) | (vic::floatingBus(cycles)&0xf0);
     if (a>=0xd400 && a<0xd800) {
         unsigned reg=a&31;
         if (reg==27 || reg==28) banking::sidBus=sid_read(reg,cycles);
@@ -161,8 +171,8 @@ static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
     if (a==0xd01a) return memory[a]|0xf0;
     if (a==0xd019) return memory[a]|0x70|(vic::irqPending() ? 128 : 0);
     // Sample the final bus cycle of the read, before the next instruction.
-    if (a==0xd012) return uint8_t(vic::line(cycles ? cycles-1 : 0));
-    if (a==0xd011) return (memory[a]&127)|((vic::line(cycles ? cycles-1 : 0)>>1)&128);
+    if (a==0xd012) return uint8_t(vic::rasterCounter(cycles ? cycles-1 : 0));
+    if (a==0xd011) return (memory[a]&127)|((vic::rasterCounter(cycles ? cycles-1 : 0)>>1)&128);
     if (a==0xd01e || a==0xd01f) {
         // The collision latch trails the sprite shifter by one clock.
         if (cycles>1) vic::beforeAccess(cycles-1,4);
@@ -207,7 +217,17 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
     memory[a]=v;
     return;
 #endif
-    if (!a) banking::floating=banking::port()&0xc0;
+    if (a<2 && !reu::active) {
+        // The 6510 drives its internal port but leaves the external
+        // data bus undriven. RAM captures the preceding VIC fetch.
+        if (a) banking::latch=v;
+        else {
+            banking::floating=banking::port()&0xc8;
+            banking::direction=v;
+        }
+        memory[a]=vic::floatingBus(cycles);
+        return;
+    }
     if (a==0xff00 && reu::armed) reu::start();
     if (cart::ramLow && (a&0xe000)==0x8000 && (cart::mode==cart::Ultimax ||
         (cart::mode!=cart::Off && (banking::port()&3)==3))) {
@@ -216,14 +236,22 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
     }
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a&0xf000)!=0xd000) return;
     if ((a&0xf000)!=0xd000 || !banking::io()) {
-        // REU fixed-address streams can overwrite glyphs in zero page.
-        if ((a>=0x200 || reu::active) && (a&0xc000)==vic::bank()) vic::beforeAccess(cycles);
+        // Zero page and the stack page can hold bitmap or glyph data.
+        // Skip the common low-RAM stores when all display bases are higher.
+        if ((a&0xc000)==vic::bank() && (a>=0x200 || reu::active ||
+            !vic::screenBase() || !(memory[0xd018] & (memory[0xd011]&32 ? 8 : 14))))
+            vic::beforeAccess(cycles);
         banking::ram(a)=v;
         return;
     }
     if (a>=0xdf00 && reu::enabled) return reu::write(a&31,v);
     if (a>=0xde00) return cart::write(a,v);
-    if (a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
+    if (a<0xd400) {
+        a&=0xd03f;
+        if (a>=0xd02f || a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
+        if (a>=0xd020) v&=15;
+    }
+    if (a>=0xd800 && a<0xdc00) v&=15;
     if ((a&0xfe00)==0xdc00) {
         a&=0xff0f;
         if (cia::timerRegister(a&15)) {
@@ -254,13 +282,17 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         memory[a]&=~(v&15);
         return;
     }
+    if (a==0xd012 && memory[a]!=v)
+        vic::writeTarget(cycles,v+2*(memory[0xd011]&128));
+    if (a==0xd011 && ((memory[a]^v)&128))
+        vic::writeTarget(cycles,memory[0xd012]+2*(v&128));
     if ((memory[a]!=v || (vic::mos8565 && a>=0xd020 && a<=0xd02e)) &&
         (a<=0xd02e || (a>=0xd800 && a<0xdc00) || a==0xdd00 || a==0xdd02))
         vic::beforeWrite(cycles,a,v);
     if (a==0xd017) vic::dma.expansionWrite(v,cycles);
     if (a==0xd011) {
         if ((v&16) && vic::line(cycles-1)==48) vic::displayLatched=true;
-        if ((vic::capture || vic::rasterEnabled()) && ((memory[a]^v)&7)) {
+        if ((memory[a]^v)&7) {
             auto next=uint16_t(cpu.pc+ins_6502[banking::peek(cpu.pc)].length);
             vic::pipe.scrollWrite(cycles,v,banking::peek(next));
         }
@@ -660,12 +692,11 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                 uint16_t addr=reu::host;
                 auto& external=reu::ram[reu::address];
                 uint8_t value=0;
-                if (op!=1) value=addr<2 ? vic::hiddenRAM[addr] : readByte(addr,cycles);
+                if (op!=1) value=addr<2 ? memory[addr] : readByte(addr,cycles);
                 tick(cycles,1);
                 if (op==2) tick(cycles,1);
                 if (op==1 || op==2) {
-                    if (addr<2) vic::hiddenRAM[addr]=external;
-                    else set_byte(addr,external,cycles);
+                    set_byte(addr,external,cycles);
                 }
                 if (op==0 || op==2) std::swap(value,external);
                 reu::advance(op==3 && value!=external);
@@ -1026,6 +1057,10 @@ _crement_complete:
 #ifndef TEST_6502
     if (drive::running) return cycles;
     if (drive::enabled()) drive::catchUp();
+    // The next instruction may start in another slice with cycles=0.
+    // Render the collision sample now, while its beam position is known.
+    if ((memory[0xd01a]&6) && memory[0xd015] && cycles>1)
+        vic::beforeAccess(cycles-1,4);
     vic::finishLines(cycles);
     vic::advance(cycles);
 #endif

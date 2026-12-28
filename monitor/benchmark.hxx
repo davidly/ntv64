@@ -1,7 +1,7 @@
 // Fixed workload independent of installed games, firmware contents and SDL drivers.
 static int benchmark(bool analog) {
-    memory[0]=0x2f;
-    memory[1]=0x35;
+    banking::direction=0x2f;
+    banking::latch=0x35;
     cpu.pc=0xc000;
     cpu.fInterruptDisable=true;
     // Copy characters, mix in the raster counter and move sprite 0.

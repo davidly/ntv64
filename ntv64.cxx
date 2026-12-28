@@ -431,7 +431,9 @@ static void reset() {
     vic::mos6569r1=model && !strcmp(model,"6569R1");
     vic::pen={};
     vic::phase=0;
-    vic::freshRaster=false;
+    vic::rasterReady=0;
+    vic::collisionReady[0]=vic::collisionReady[1]=0;
+    vic::frameStartPending=false;
     vic::displayLatched=false;
     vic::dma={};
     vic::pipe={};
@@ -443,6 +445,7 @@ static void reset() {
     clearControls();
     joystickMode=diskProgram=diskJoystick=false;
     cpu={};
+    banking::direction=banking::latch=0;
     banking::floating=banking::sidBus=0;
     cart::reset();
     const char *expansion=std::getenv("NTV64_REU");

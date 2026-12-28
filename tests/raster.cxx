@@ -19,8 +19,8 @@ static void prepare() {
     vic::capture=true;
     reset();
     vic::mos8565=vic::mos6569r1=false;
-    memory[1]=0x35;
-    memory[0]=0x2f;
+    banking::latch=0x35;
+    banking::direction=0x2f;
     cpu.pc=0x2000;
     cpu.fInterruptDisable=true;
     memset(memory+cpu.pc,0xea,12000);
@@ -128,8 +128,8 @@ static void spriteTests() {
 static void position(unsigned line,unsigned clock) {
     // Run through the wraparound DMA fetches before positioning a
     // later store. Jumping from clock zero skips slots 3 through 7.
-    cpu.emulate(line*63+(clock>=10 ? 9 : 0));
-    vic::phase=line*63+clock;
+    cpu.emulate(line*vic::lineCycles+(clock>=10 ? 9 : 0));
+    vic::phase=line*vic::lineCycles+clock;
     cpu.pc=0x2000;
 }
 static int dot(int line,int x) { return (line-vic::firstLine)*vic::width+vic::left+x; }
@@ -250,7 +250,7 @@ static void storeAt(unsigned line,unsigned clock,uint16_t address,uint8_t value)
     memory[cpu.pc+4]=3;
     memory[cpu.pc+5]=0x20;
     assert(cpu.emulate(4)==4);
-    assert(vic::phase==line*63+clock);
+    assert(vic::phase==line*vic::lineCycles+clock);
 }
 
 // The first expanded line normally repeats. Clearing expansion in cycle
@@ -594,6 +594,121 @@ static void borders() {
     puts("Borders passed: cycles 16-18 and 55-57, open sides, top, bottom and sprites");
 }
 
+// x64sc 3.9. A clock-32 store leaves column 16 intact, column 17
+// sees the pin transition, and column 18 sees the final bank.
+static void bankFetchTests() {
+    const uint8_t patterns[]={0x11,0x3c,0x55,0xcc};
+    const int port[4][4]={{0,1,2,3},{0,1,3,3},{0,3,2,3},{0,1,2,3}};
+    const int ddr[4][4]={{0,1,2,3},{1,1,3,3},{2,3,2,3},{0,3,3,3}};
+    for (auto model:{"6569","6567R8"}) {
+        selectVic(model);
+        for (bool direction:{false,true}) for (int from=0;from<4;++from)
+        for (int to=0;to<4;++to) {
+            prepare();
+            memory[0xd011]=0x3b;
+            memory[0xd016]=8;
+            memory[0xd018]=0x18;
+            // Keep the setup NOPs away from bank 0's bitmap at $2000.
+            cpu.pc=0x2200;
+            memory[0xdd00]=direction ? 0 : 3-from;
+            memory[0xdd02]=direction ? from : 3;
+            for (int bank=0;bank<4;++bank)
+                for (int col=16;col<=18;++col)
+                    banking::ram(bank*0x4000+0x2001+col*8)=patterns[bank];
+            storeAt(52,32,direction ? 0xdd02 : 0xdd00,direction ? to : 3-to);
+            int banks[]={from,direction ? ddr[from][to] : port[from][to],to};
+            completeFrame();
+            for (int x=0;x<24;++x)
+                assert(bool(vic::picture()[dot(52,128+x)]&vic::foreground)==
+                       bool(patterns[banks[x/8]] & (128>>(x%8))));
+        }
+        // The CPU writes in phase two, after the VIC fetched that
+        // clock's byte. Cover both sides of the page boundary.
+        for (int col:{8,15,24,31,32,36}) for (int offset=-1;offset<=1;++offset) {
+            prepare();
+            memory[0xdd02]=0;
+            memory[0xd011]=0x3b;
+            memory[0xd016]=8;
+            memory[0xd018]=0x10;
+            memory[col*8+1]=0;
+            storeAt(52,col+16+offset,col*8+1,255);
+            completeFrame();
+            for (int x=0;x<8;++x)
+                assert(bool(vic::picture()[dot(52,col*8+x)]&vic::foreground)==(offset<0));
+        }
+    }
+    selectVic("6569");
+    puts("PAL and NTSC CIA2 bank transitions and low RAM bitmap stores passed");
+}
+
+// x64sc 3.9, 6569 and 6567R8. A store can finish on the first
+// BA warning clock. INC and DEC can finish one clock later because
+// both final cycles are writes. Adjacent sprites share the warning.
+static void spriteWriteTests() {
+    unsigned checked=0;
+    for (auto model:{"6569","6567R8"}) {
+        selectVic(model);
+        for (int slot=0;slot<8;++slot) for (bool adjacent:{false,true}) {
+            unsigned mask=1<<slot;
+            if (adjacent) mask|=1<<(slot ? slot-1 : 1);
+            struct Write { int op,addr,value,first,second,third; };
+            const Write writes[]={
+                {0x8d,0x43f8+slot,0x81,0x55,0x55,0x55}, // STA pointer
+                {0xee,0x43f8+slot,0x81,0x55,0x55,0x55}, // INC pointer
+                {0x8d,0x6001,     0xff,0x18,0xff,0x7e}, // STA data
+                {0xee,0x6000,     0x19,0x19,0x3c,0x7e}, // INC data
+                {0x8d,0xdd00,     1,   0xcc,0xcc,0xcc}, // bank 2
+                {0xce,0xdd00,     1,   0xcc,0xcc,0xcc}, // DEC bank port
+                {0x8d,0xdd02,     0,   0x33,0x33,0x33}, // bank 0
+                {0x8d,0xd018,     24,  0x55,0x55,0x55}  // screen at $4400
+            };
+            for (auto w:writes) for (int delta=-5;delta<=0;++delta) {
+                prepare();
+                memory[0xdd00]=2;
+                memory[0xdd02]=3;
+                memory[0xd018]=8;
+                spritesOn(mask,60);
+                memory[0x43f8+slot]=memory[0x83f8+slot]=memory[0x3f8+slot]=0x80;
+                memory[0x47f8+slot]=0x81;
+                const uint8_t original[]={0x18,0x3c,0x7e};
+                memcpy(memory+0x6000,original,3);
+                memset(memory+0x6040,0x55,3);
+                memset(vic::hiddenRAM.data()+0xa000,0xcc,3);
+                // The setup NOP stream runs at $2000. Move it out
+                // of the way before testing bank 0 sprite bytes.
+                cpu.pc=0x2200;
+                memset(memory+0x2000,0x33,3);
+                position(60,40);
+                cpu.pc=0x2200;
+                cpu.a=w.value;
+                bool rmw=w.op!=0x8d;
+                int delay=int(vic::spriteStart)+1+2*slot+delta-40-(rmw ? 6 : 4);
+                auto code=memory+cpu.pc;
+                if (delay&1) {
+                    *code++=0x24; *code++=2; // BIT zp
+                    delay-=3;
+                }
+                assert(delay>=0);
+                code+=delay/2; // NOPs
+                *code++=w.op; *code++=w.addr&255; *code++=w.addr>>8;
+                cpu.emulate(45);
+                // Even the stalled instruction must retire. A late
+                // store changes RAM without changing the fetched row.
+                assert(memory+cpu.pc>=code);
+                int bits=w.addr==0xdd00 ? 3 : 255;
+                assert((memory[w.addr]&bits)==w.value);
+                bool early=delta<=(rmw ? -2 : -3)-(adjacent && slot ? 2 : 0);
+                const uint8_t changed[]={uint8_t(w.first),uint8_t(w.second),uint8_t(w.third)};
+                auto bytes=vic::dma.lineData(61).bytes[slot];
+                assert(!memcmp(bytes,early ? changed : original,3));
+                ++checked;
+            }
+        }
+    }
+    selectVic("6569");
+    printf("%u PAL and NTSC sprite pointer, data and bank writes passed\n",checked);
+}
+
 static void fetchTiming() {
     // Character column 8 is fetched in cycle 24 and reaches the picture
     // at X=88. A store at the end of that cycle is already too late.
@@ -906,20 +1021,25 @@ static void demo() {
     assert(differences==16);
     puts("128 collision pairs passed (16 second reads per chip differ from x64sc), 24 borders passed");
 
-    // x64sc 3.9, MOS 6567R8, active area at (32,23) in a 384x247 capture.
     selectVic("6567R8");
-    for (auto probe : {std::make_pair("games/ntsc14.prg",0xb0b39c76d6d2e4beULL),
-                       std::make_pair("games/ntsc25.prg",0xc9cfb08d1289206fULL),
-                       std::make_pair("games/ntsc36.prg",0x450b20349f73bdb5ULL),
-                       std::make_pair("games/ntsc54.prg",0xda5aabe20f7b6293ULL)}) {
-        startProbe(probe.first);
-        // The lock can take a whole extra frame on the shorter raster.
-        // Compare frame 13, including frames spent synchronizing.
-        frame();
-        assert(activeHash(true)==probe.second);
+    manifest=fopen("games/ntsc.txt","r");
+    assert(manifest);
+    checked=0;
+    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+        startProbe(path);
+        for (int i=0;i<3;++i) {
+            if (activeHash(true,32)!=expected) {
+                fprintf(stderr,"NTSC mismatch in %s, frame %d\n",path,12+i);
+                assert(false);
+            }
+            if (i<2) frame();
+        }
+        ++checked;
     }
+    fclose(manifest);
+    assert(checked==511);
     selectVic("6569");
-    puts("Four NTSC border probes matched x64sc");
+    puts("511 NTSC raster, sprite and bitmap probes matched x64sc for three frames each");
 
     manifest=fopen("games/sprites.txt","r");
     assert(manifest);
@@ -1160,6 +1280,131 @@ static void timerInterrupts() {
     }
 }
 
+// x64sc 3.9. A sprite at address zero colliding with a single dot
+// at successive X positions revealed the two RAM bytes under the port.
+// Store to DDR and data at the same clock on consecutive raster lines.
+static void processorPortTests() {
+    for (auto model:{"6569","6567R8"}) {
+        selectVic(model);
+        for (bool capture:{false,true}) for (bool bitmap:{false,true}) {
+            int line=bitmap ? 52 : 246;
+            for (int clock=bitmap ? 14 : 1;clock<=(bitmap ? 56 : int(vic::lineCycles));++clock) {
+                prepare();
+                vic::capture=capture;
+                memory[0xdd00]=memory[0xdd02]=3;
+                memory[0xd011]=bitmap ? 0x3b : 0;
+                memory[0xd018]=0x18;
+                for (int i=0;i<256;++i) {
+                    memory[0x3f00+i]=memory[0x2000+i]=i;
+                    memory[0x2100+i]=255-i;
+                }
+                const uint8_t pointers[]={0,48,36,52,68,84,100,116};
+                memcpy(memory+0x7f8,pointers,8);
+                cpu.pc=0x2200;
+                if (bitmap) position(line-1,56);
+                else vic::phase=(line-1)*vic::lineCycles+56;
+                cpu.pc=0x2200;
+                auto code=memory+cpu.pc;
+                auto delay=[&](int n) {
+                    if (n&1) { *code++=0x24; *code++=2; n-=3; }
+                    code+=n/2;
+                };
+                delay(vic::lineCycles-56+clock-6);
+                for (int a=0;a<2;++a) {
+                    if (a) delay(vic::lineCycles-6);
+                    *code++=0xa9; *code++=a ? 0x35 : 0x2f;
+                    *code++=0x8d; *code++=a; *code++=0;
+                }
+                cpu.emulate(2*vic::lineCycles-56+clock);
+                assert(memory+cpu.pc==code);
+                assert(banking::peek(0)==0x2f && banking::peek(1)==0x35);
+                for (int a=0;a<2;++a) {
+                    int expected=255;
+                    if (clock>=11 && clock<=15)
+                        expected=(255-5*(line+a)-(clock-11))&255;
+                    else if (bitmap && clock>=16 && clock<=55) {
+                        int index=(clock-16)*8+1+a;
+                        expected=index<256 ? index : 511-index;
+                    } else {
+                        int first=vic::ntsc ? 59 : 58;
+                        int slot=(clock-first+int(vic::lineCycles))%int(vic::lineCycles);
+                        if (slot<16 && !(slot&1)) expected=pointers[slot/2];
+                    }
+                    assert(memory[a]==expected);
+                }
+            }
+        }
+    }
+    selectVic("6569");
+    puts("6510 port and underlying RAM passed: PAL/NTSC pointer, refresh, idle and bitmap writes");
+}
+
+// x64sc 3.9: register mirrors, unused bits and 1024 consecutive
+// LDA/STA/INX/BNE samples for each combination of mode and bus source.
+static void vicBusTests() {
+    prepare();
+    for (int page=0;page<16;++page) for (int value:{0,0x5a,0xa5,255}) {
+        for (int reg=0;reg<64;++reg) {
+            if (reg!=0 && reg!=0x16 && reg!=0x18 && reg<0x20) continue;
+            int mask=reg>=0x2f ? 255 : reg>=0x20 ? 240 : reg==0x16 ? 192 : reg==0x18 ? 1 : 0;
+            cpu.pc=0x2000;
+            cpu.a=value;
+            int mirror=0xd000+64*page+reg;
+            uint8_t code[]={0x8d,uint8_t(mirror),uint8_t(mirror>>8),0xad,uint8_t(reg),0xd0,
+                            0xad,uint8_t(mirror),uint8_t(mirror>>8)};
+            memcpy(memory+cpu.pc,code,sizeof code);
+            cpu.emulate(1);
+            for (int i=0;i<2;++i) {
+                cpu.emulate(1);
+                assert(cpu.a==(value|mask));
+            }
+        }
+    }
+
+    struct Trace { const char *model; uint8_t mode; uint32_t bus,color; };
+    const Trace traces[]={
+        {"6569",0x1b,0x00823741,0xb9e80a95},
+        {"6569",0x3b,0xa975187d,0x13f969c5},
+        {"6569",0x5b,0xb8ef66c3,0x7a4d19d5},
+        {"6567R8",0x1b,0x58ded9af,0xc8ff73d5},
+        {"6567R8",0x3b,0x4169b0af,0xfc96a355},
+        {"6567R8",0x5b,0x9e1f08b5,0x9ee91d55},
+    };
+    for (auto t:traces) for (bool capture:{false,true})
+    for (int addr:{0xde00,0xdf00,0xd800,0xdbff}) {
+        selectVic(t.model);
+        prepare();
+        vic::capture=capture;
+        memory[0xdd00]=memory[0xdd02]=3;
+        memory[0xd011]=0;
+        memory[0xd018]=0x18;
+        memory[0xd800]=memory[0xdbff]=7;
+        for (int i=0x400;i<0x800;++i) memory[i]=uint8_t(i^0x5a);
+        for (int i=0x2000;i<0x4000;++i) memory[i]=uint8_t(i^((i>>8)*29));
+        // Enter after the raster lock, enable display and wait for line 48.
+        vic::phase=245*vic::lineCycles+24;
+        cpu.pc=0xc000;
+        uint8_t start[]={0xa9,t.mode,0x8d,0x11,0xd0,0xa9,48,0xcd,0x12,0xd0,0xd0,0xfb};
+        memcpy(memory+cpu.pc,start,sizeof start);
+        auto code=memory+cpu.pc+sizeof start;
+        for (int page=0x40;page<=0x43;++page) {
+            uint8_t loop[]={0xa2,0,0xad,uint8_t(addr),uint8_t(addr>>8),
+                            0x9d,0,uint8_t(page),0xe8,0xd0,0xf7};
+            memcpy(code,loop,sizeof loop);
+            code+=sizeof loop;
+        }
+        auto end=uint16_t(code-memory);
+        code[0]=0x4c; code[1]=uint8_t(end); code[2]=uint8_t(end>>8);
+        cpu.emulate(24000);
+        assert(cpu.pc==end);
+        uint32_t h=2166136261u;
+        for (int i=0x4000;i<0x4400;++i) h=(h^memory[i])*16777619u;
+        assert(h==(addr>=0xde00 ? t.bus : t.color));
+    }
+    selectVic("6569");
+    puts("VIC register mirrors and 49152 PAL/NTSC floating-bus and color RAM reads passed");
+}
+
 static void busReads() {
     prepare();
     // A pending IRQ lets the instruction after CLI complete, even when
@@ -1288,8 +1533,361 @@ static void cellRendering() {
     puts("VIC-II text and bitmap cells matched individual dots at every split");
 }
 
+// Compare the CPU's last bus cycle with x64sc across the frame boundary.
+// The first clock retains the old line. The second exposes line zero,
+// latches IRQ, and permits a write to acknowledge the new interrupt.
+static void frameBoundaryTests() {
+    for (auto model:{"6569","6567R8"}) {
+        selectVic(model);
+        for (int end=-4;end<=7;++end) for (int reg:{0x11,0x12,0x19,0x119}) {
+            prepare();
+            memory[0xd011]=memory[0xd012]=memory[0xd019]=0;
+            memory[0xd01a]=1;
+            vic::phase=vic::frameCycles-10+end;
+            assert(cpu.emulate(6)==6); // three NOPs, possibly crossing the boundary
+            cpu.a=1;
+            memory[cpu.pc]=reg==0x119 ? 0x8d : 0xad;
+            memory[cpu.pc+1]=uint8_t(reg);
+            memory[cpu.pc+2]=0xd0;
+            assert(cpu.emulate(4)==4);
+            bool zero=end>=2;
+            if (reg==0x11) assert(cpu.a==(zero ? 0 : 128));
+            if (reg==0x12) assert(cpu.a==(zero ? 0 : uint8_t(vic::frameLines-1)));
+            if (reg==0x19) assert(cpu.a==(zero ? 0xf1 : 0x70));
+            if (reg==0x119) {
+                memory[cpu.pc]=0xad;
+                memory[cpu.pc+1]=0x19;
+                memory[cpu.pc+2]=0xd0;
+                cpu.emulate(4);
+                assert(cpu.a==((end>=-2 && !zero) ? 0xf1 : 0x70));
+            }
+        }
+    }
+    selectVic("6569");
+    puts("PAL and NTSC frame wrap passed: raster counter, IRQ and acknowledgement");
+}
+
+// x64sc 3.9: write on the last six clocks of row 245 or the first
+// four of row 246, then read D019 with LDA absolute. The setup code
+// acknowledges any earlier match before the timed store.
+static void rasterWriteTests() {
+    struct Trace { uint8_t reg,oldValue,newValue; const char *bits; };
+    const Trace traces[]={
+        {0x12,0,245,"1111100000"},   {0x12,0,246,"0011111111"},
+        {0x12,246,0,"0000001111"},   {0x12,245,245,"0000000000"},
+        {0x11,128,0,"1111100000"},   {0x11,0,128,"0000000000"},
+        {0x12,245,246,"0011101111"}, {0x12,246,245,"1111101111"},
+        {0x12,245,0,"0000000000"},   {0x12,0,244,"0000000000"},
+        {0x11,128,128,"0000000000"}
+    };
+    for (auto model:{"6569","6567R8"}) {
+        selectVic(model);
+        // Masked IRQs must still latch with the CLI renderer off.
+        for (bool capture:{false,true}) for (auto t:traces) for (int i=0;i<10;++i) {
+            prepare();
+            vic::capture=capture;
+            memory[0xd011]=0;
+            memory[0xd012]=245;
+            memory[0xd000+t.reg]=t.oldValue;
+            memory[0xd019]=memory[0xd01a]=0;
+            vic::phase=246*vic::lineCycles+i-17;
+            cpu.a=t.newValue;
+            uint8_t code[]={0xea,0xea,0xea,0xea,0x8d,t.reg,0xd0,0xad,0x19,0xd0};
+            memcpy(memory+cpu.pc,code,sizeof code);
+            assert(cpu.emulate(16)==16);
+            assert((cpu.a&1)==t.bits[i]-'0');
+        }
+        // A midline match cannot interrupt the STA that creates it.
+        prepare();
+        memory[0xd012]=memory[0xd019]=0;
+        memory[0xd01a]=1;
+        cpu.fInterruptDisable=false;
+        vic::phase=40*vic::lineCycles+20;
+        cpu.a=40;
+        memory[cpu.pc]=0x8d;
+        memory[cpu.pc+1]=0x12;
+        memory[cpu.pc+2]=0xd0;
+        assert(cpu.emulate(1)==4 && vic::irqPending());
+        assert(cpu.emulate(1)==2);
+        assert(cpu.emulate(1)==7);
+    }
+    selectVic("6569");
+    puts("PAL and NTSC raster comparison writes and interrupt polling passed");
+}
+
+// x64sc 3.9, 6567R8. Start 24 clocks into line 245. Read D012
+// every 14 CPU clocks so sprite stalls shift the observed raster.
+// Y=0..6 matches at 256..262 before the frame counter wraps.
+static void ntscWrapDMATests() {
+    const int ys[]={245,250,255,0,1,5,6,7};
+    struct Sweep { uint8_t mask,expand; uint32_t hashes[8]; };
+    const Sweep cases[]={
+        {1,0,{0x2a0294e9,0x146aaddc,0x344b8fd4,0xd37cbee3,0xa5aa0379,0x23ad861d,0x7a7a7112,0xbadb84aa}},
+        {1,255,{0x5c4084d5,0xe955c853,0x70d3fd6b,0xa6e71447,0x64c1e4e7,0x359eb5f7,0x8292699d,0xeda90e4e}},
+        {8,0,{0x2a0294e9,0x2d8a0e6b,0x344b8fd4,0xd37cbee3,0xa5aa0379,0x23ad861d,0x7a7a7112,0xbadb84aa}},
+        {8,255,{0x5c4084d5,0x9501a81c,0x70d3fd6b,0xa6e71447,0x64c1e4e7,0x359eb5f7,0x8292699d,0xeda90e4e}},
+        {128,0,{0x2c93780b,0xba1adf39,0x1a9646fe,0xc4fefc75,0xf09036fe,0x3056a5b1,0x21349f9f,0x592b8da2}},
+        {128,255,{0x9c429e39,0x0a5bbbae,0xc429cda7,0x78020609,0x45ec29f6,0x9232d2a3,0xf2ea9a5e,0xf2df9872}},
+        {255,0,{0xbd798e6a,0x1a9c3fde,0x119a4900,0x4a322160,0x26ecc8b2,0x5508057d,0x61be45b1,0x3f7f0395}},
+        {255,255,{0x66dd7ebc,0x07546379,0x57363449,0x2aa07856,0x40f653d2,0xb7ca6c57,0x41c529a0,0xc976aa6c}},
+    };
+    for (auto& t:cases) for (int j=0;j<8;++j) {
+        prepare();
+        memory[0xd011]=memory[0xd015]=0;
+        memory[0xd017]=t.expand;
+        for (int i=0;i<8;++i) memory[0xd001+2*i]=ys[j];
+        vic::phase=245*65+24;
+        uint8_t loop[]={0xa9,t.mask,0x8d,0x15,0xd0,0xa2,0,
+                        0xad,0x12,0xd0,0x9d,0,0x40,0xe8,0xd0,0xf7};
+        memcpy(memory+cpu.pc,loop,sizeof loop);
+        cpu.emulate(6000);
+        uint32_t h=2166136261u;
+        for (int i=0;i<256;++i) h=(h^memory[0x4000+i])*16777619u;
+        assert(h==t.hashes[j]);
+    }
+    puts("NTSC frame wrap passed: 16384 raster reads with sprite DMA");
+}
+
+// x64sc 3.9. Two solid sprites first overlap on line 248. The IRQ
+// handler saves the interrupted PC, VIC status, CIA status and sprite bits.
+// Compare continuous execution with a host return after every instruction.
+static void collisionIRQTests() {
+    for (auto model:{"6567R8","6569"}) {
+        selectVic(model);
+        for (int sources:{1,4,5,8,9,12,13}) for (int timer:{155,160,165,170}) {
+            if (!(sources&8) && timer!=160) continue;
+            if (!strcmp(model,"6569") && sources!=4) continue;
+            for (int dx=0;dx<64;++dx) for (bool single:{false,true}) {
+                prepare();
+                int x=(vic::ntsc ? 412 : 404)+dx;
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd012]=248;
+                memory[0xd018]=0x14;
+                memory[0xd010]=3;
+                memory[0xd000]=memory[0xd002]=uint8_t(x);
+                memory[0xd001]=memory[0xd003]=247;
+                memory[0x7f8]=memory[0x7f9]=32;
+                memset(memory+0x800,255,64);
+                vic::hiddenRAM[0xfffe]=0;
+                vic::hiddenRAM[0xffff]=0xc6;
+                cia::chips[0]={};
+                auto& cia1=cia::chips[0];
+                cia1.write(4,timer);
+                cia1.write(5,0);
+                if (sources&8) cia1.write(13,129);
+                vic::phase=245*vic::lineCycles+24;
+                uint8_t start[]={0xa9,25,0x8d,14,0xdc,0xa9,3,0x8d,21,0xd0,
+                                 0xa9,15,0x8d,25,0xd0,0xa9,uint8_t(sources&7),0x8d,26,0xd0,
+                                 0x58,0x4c,0,0xc4};
+                uint8_t handler[]={0xad,25,0xd0,0x8d,0,0x40,0xad,13,0xdc,0x8d,1,0x40,
+                                   0xad,30,0xd0,0x8d,2,0x40,0x68,0x68,0x8d,3,0x40,
+                                   0x68,0x8d,4,0x40,0x4c,27,0xc6};
+                memcpy(memory+cpu.pc,start,sizeof start);
+                memset(memory+0xc400,0xea,512);
+                memcpy(memory+0xc600,handler,sizeof handler);
+                for (int elapsed=0;elapsed<350;) elapsed+=cpu.emulate(single ? 1 : 350);
+                // VICE return addresses in the NOP stream. The first
+                // enabled source wins even when others latch during entry.
+                int collision=(vic::ntsc ? 69 : 66)+(dx+12)/16;
+                int pc=sources&4 ? collision : 255;
+                if (sources&1) pc=std::min(pc,69);
+                if (sources&8) pc=std::min(pc,timer<=160 ? 67 : timer==165 ? 70 : 72);
+                assert(memory[0x4003]==pc && memory[0x4004]==0xc4);
+                assert(memory[0x4002]==3);
+                assert(memory[0x4001]==(sources&8 ? 129 : 1));
+                if (dx<=40) assert(memory[0x4000]==(sources==8 ? 0x75 : 0xf5));
+            }
+        }
+    }
+    selectVic("6567R8");
+    puts("PAL/NTSC collision IRQ timing and competing raster and CIA requests passed");
+}
+
+// Reprogram two active channels just before frame wrap. Hash 256
+// paired D012/D01E reads against x64sc with and without Y expansion.
+static void ntscReuseTests() {
+    const int ys[]={2,3,6,7,23,24,25};
+    struct Sweep { int a,b; uint8_t expand; uint32_t hashes[7]; };
+    const Sweep cases[]={
+        {0,1,0,{0xd0aaea67,0xb546aed9,0x59c0b0ff,0xa86cd8d6,0x86e759cb,0x54cf33d3,0xc7de93cc}},
+        {0,1,255,{0xb546aed9,0xb546aed9,0xb546aed9,0xb546aed9,0xb546aed9,0x2bfc70b1,0x544f5843}},
+        {2,3,0,{0x89233b7,0x20408a55,0x972eba1b,0xe549dfcd,0xd2adf8b2,0x989070fd,0x5967a276}},
+        {2,3,255,{0x20408a55,0x20408a55,0x20408a55,0x20408a55,0x20408a55,0x43e4bf24,0x68c232df}},
+        {3,7,0,{0x31884776,0x812ce7a8,0x6f94ed91,0x7c636014,0xf7b4890e,0x1e8eaa2,0xf8e81f47}},
+        {3,7,255,{0x812ce7a8,0x812ce7a8,0x812ce7a8,0x812ce7a8,0x812ce7a8,0x21bb6019,0x3518106f}},
+        {6,7,0,{0x85acfc34,0x261335e8,0xeb031e7f,0x6302e419,0x972d37be,0x3fb73701,0xe1d57027}},
+        {6,7,255,{0x261335e8,0x261335e8,0x261335e8,0x261335e8,0x261335e8,0x4adccf9,0xdfc3898a}},
+    };
+    for (auto& t:cases) for (int j=0;j<7;++j) {
+        prepare();
+        memory[0xd011]=memory[0xd015]=memory[0xd010]=0;
+        memory[0xd018]=20;
+        memory[0xd017]=t.expand;
+        memset(memory+0x800,255,64);
+        for (int i:{t.a,t.b}) {
+            memory[0xd000+2*i]=120;
+            memory[0xd001+2*i]=245;
+            memory[0x7f8+i]=32;
+        }
+        vic::phase=245*65+24;
+        uint8_t mask=(1<<t.a)|(1<<t.b),y=ys[j];
+        uint8_t enable[]={0xa9,mask,0x8d,21,0xd0};
+        uint8_t loop[]={0xa9,y,0x8d,uint8_t(1+2*t.a),0xd0,0xa9,y,0x8d,uint8_t(1+2*t.b),0xd0,
+                        0xa2,0,0xad,18,0xd0,0x9d,0,0x40,0xad,30,0xd0,0x9d,0,0x41,0xe8,0xd0,0xf1};
+        memcpy(memory+cpu.pc,enable,sizeof enable);
+        memcpy(memory+cpu.pc+sizeof enable+90,loop,sizeof loop);
+        cpu.emulate(8000);
+        uint32_t h=2166136261u;
+        for (int i=0;i<512;++i) h=(h^memory[0x4000+i])*16777619u;
+        assert(h==t.hashes[j]);
+    }
+    puts("NTSC sprite channel reuse across frame wrap passed");
+}
+
+static void ntscPenTests() {
+    // x64sc 3.9 PB4 sweep, starting at clock 44 on line 40.
+    for (unsigned end=44;end<109;++end) {
+        prepare();
+        memory[0xdc01]=0;
+        vic::phase=40*65+end-4;
+        memory[cpu.pc]=0x8d;
+        memory[cpu.pc+1]=3;
+        memory[cpu.pc+2]=0xdc;
+        cpu.a=16;
+        cpu.emulate(6);
+        unsigned cycle=end%65;
+        unsigned x=(206+4*cycle-(cycle>=62 ? 4 : 0))&255;
+        assert(memory[0xd013]==x && memory[0xd014]==40+end/65 && (memory[0xd019]&8));
+    }
+    puts("NTSC light pen passed: all 65 clocks including repeated X positions");
+}
+
+static void ntscSpriteWrapTests() {
+    // x64sc 3.9, NTSC 6567R8. Sweep one opaque pixel or pair through
+    // X=256..511 against a solid sprite. Each sprite row lists half-open
+    // collision ranges for each of the four anchors in that group.
+    struct Ranges { int lo,hi,lo2=0,hi2=0; };
+    struct Sweep {
+        bool wide, multi, farBorder;
+        Ranges hits[8][4];
+    };
+    const Sweep sweeps[]={
+        {false,false,false,{
+            {{362,363,375,389},{380,396},{388,404},{400,424}},
+            {{365,379},{378,379,384,396},{384,404},{400,424}},
+            {{365,389},{380,392},{388,392,399,404},{400,424}},
+            {{365,389},{380,396},{388,403},{400,403,415,424}},
+            {{365,389},{380,396},{388,404},{400,419}},
+            {{365,389},{380,396},{388,404},{400,424}},
+            {{365,389},{380,396},{388,404},{400,424}},
+            {{365,389},{380,396},{388,404},{400,424}},
+        }},
+        {true,false,false,{
+            {{361,363,375,405},{379,420},{387,428},{399,448}},
+            {{364,379,384,405},{377,379,384,420},{384,428},{399,448}},
+            {{364,392,399,405},{379,392,399,420},{387,392,399,428},{399,448}},
+            {{364,403},{379,403,415,420},{387,403,415,428},{399,403,415,448}},
+            {{364,405},{379,419},{387,419},{399,419,431,448}},
+            {{364,405},{379,420},{387,428},{399,435,447,448}},
+            {{364,405},{379,420},{387,428},{399,448}},
+            {{364,405},{379,420},{387,428},{399,448}},
+        }},
+        {false,true,false,{
+            {{361,363,375,389},{379,396},{387,404},{399,424}},
+            {{364,379},{377,379,384,396},{384,404},{399,424}},
+            {{364,389},{379,392},{387,392,399,404},{399,424}},
+            {{364,389},{379,396},{387,403},{399,403,415,424}},
+            {{364,389},{379,396},{387,404},{399,419}},
+            {{364,389},{379,396},{387,404},{399,424}},
+            {{364,389},{379,396},{387,404},{399,424}},
+            {{364,389},{379,396},{387,404},{399,424}},
+        }},
+        {true,true,false,{
+            {{359,363,375,405},{377,420},{385,428},{397,448}},
+            {{362,379,384,405},{375,379,384,420},{384,428},{397,448}},
+            {{362,392,399,405},{377,392,399,420},{385,392,399,428},{399,448}},
+            {{362,403},{377,403,415,420},{385,403,415,428},{397,403,415,448}},
+            {{362,405},{377,419},{385,419},{397,419,431,448}},
+            {{362,405},{377,420},{385,428},{397,435,447,448}},
+            {{362,405},{377,420},{385,428},{397,448}},
+            {{362,405},{377,420},{385,428},{397,448}},
+        }},
+        {false,false,true,{
+            {{410,434},{426,450},{442,466},{458,474}},
+            {{410,434},{426,450},{442,466},{458,474}},
+            {{410,434},{426,450},{442,466},{458,474}},
+            {{415,434},{426,450},{442,466},{458,474}},
+            {{410,419,431,434},{431,450},{442,466},{458,474}},
+            {{410,434},{426,435,447,450},{447,466},{458,474}},
+            {{410,434},{426,450},{442,451,463,466},{463,474}},
+            {{410,434},{426,450},{442,458},{}},
+        }},
+        {false,true,true,{
+            {{409,434},{425,450},{441,466},{457,474}},
+            {{409,434},{425,450},{441,466},{457,474}},
+            {{409,434},{425,450},{441,466},{457,474}},
+            {{415,434},{425,450},{441,466},{457,474}},
+            {{409,419,431,434},{431,450},{441,466},{457,474}},
+            {{409,434},{425,435,447,450},{447,466},{457,474}},
+            {{409,434},{425,450},{441,451,463,466},{463,474}},
+            {{409,434},{425,450},{441,458},{}},
+        }},
+        {true,true,true,{
+            {{407,458},{423,474},{439,474},{455,474}},
+            {{407,458},{423,474},{439,474},{455,474}},
+            {{407,458},{423,474},{439,474},{455,474}},
+            {{415,458},{423,474},{439,474},{455,474}},
+            {{407,419,431,458},{431,474},{439,474},{455,474}},
+            {{407,435,447,458},{423,435,447,474},{447,474},{455,474}},
+            {{407,451},{423,451,463,474},{439,451,463,474},{463,474}},
+            {{407,458},{423,458},{439,458},{}},
+        }},
+    };
+    const int anchors[][4]={{365,380,388,400},{410,426,442,458}};
+    unsigned checked=0;
+    for (auto& sweep:sweeps) for (int pattern=0;pattern<=(sweep.multi && !sweep.farBorder);++pattern)
+    for (int i=0;i<8;++i) for (int j=0;j<4;++j) {
+        // Both nonzero multicolor pairs must collide, including shared color 01.
+        bool lowPair=pattern || (sweep.multi && sweep.farBorder);
+        prepare();
+        int other=i==7 ? 6 : 7;
+        memory[0xd011]=0;
+        memory[0xd018]=0x14;
+        memory[0xd010]=255;
+        memory[0xd01c]=sweep.multi ? 255 : 0;
+        memory[0xd01d]=sweep.wide ? 255 : 0;
+        memory[0xd015]=(1<<i)|(1<<other);
+        memory[0xd001+2*i]=memory[0xd001+2*other]=40;
+        memory[0xd000+2*other]=uint8_t(anchors[sweep.farBorder][j]);
+        memory[0x7f8+i]=32;
+        memory[0x7f8+other]=33;
+        memset(memory+0x840,lowPair ? 0x55 : 255,64);
+        for (int y=0;y<21;++y) memory[0x800+3*y]=lowPair ? 64 : 128;
+        auto r=sweep.hits[i][j];
+        for (int x=256;x<512;++x) {
+            vic::phase=30*65;
+            vic::dma={};
+            vic::pipe={};
+            cpu.pc=0x2000;
+            memory[0xd000+2*i]=uint8_t(x);
+            cpu.emulate(15*65);
+            memory[0xd01e]=0; // discard startup and idle bus data
+            cpu.emulate(7*65);
+            bool hit=(x>=r.lo && x<r.hi) || (x>=r.lo2 && x<r.hi2);
+            ++checked;
+            assert(memory[0xd01e]==(hit ? memory[0xd015] : 0));
+        }
+    }
+    assert(checked==73728);
+    puts("NTSC sprite wrap passed: 73728 collision samples matched x64sc");
+}
+
 int main() {
     cellRendering();
+    frameBoundaryTests();
+    rasterWriteTests();
+    processorPortTests();
+    vicBusTests();
     busReads();
     unstableOpcodes();
     timerInterrupts();
@@ -1306,7 +1904,7 @@ int main() {
             assert(cpu.emulate(1)==2);
         }
         assert(cpu.emulate(1)==2);
-        assert(vic::irqPending());
+        assert(vic::irqPending()==bool(row || age));
         if (age<(row ? 2u : 3u)) assert(cpu.emulate(1)==2);
         if (!row && !age) assert(cpu.emulate(1)==2);
         assert(cpu.emulate(1)==7);
@@ -1320,6 +1918,8 @@ int main() {
     xTests();
     spriteFetchTests();
     borders();
+    spriteWriteTests();
+    bankFetchTests();
     fetchTiming();
     colorBars();
     horizontalEffects();
@@ -1431,6 +2031,11 @@ int main() {
     puts("PAL raster passed: all scroll offsets, DEN latch, reads, writes, IRQ and CIA time");
 
     selectVic("6567R8");
+    collisionIRQTests();
+    ntscReuseTests();
+    ntscWrapDMATests();
+    ntscPenTests();
+    ntscSpriteWrapTests();
     for (unsigned i=0;i<8;++i) {
         for (unsigned extra=0;extra<=1;++extra) {
             prepare();

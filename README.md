@@ -1141,8 +1141,16 @@ hardware. macOS and Ubuntu produced identical counts.
 The 6510 data direction register ($0000) and port ($0001) select all
 eight standard memory maps without a cartridge. The low three bits
 control LORAM, HIRAM and CHAREN. Input pins on these lines read high.
-Bits 6 and 7 retain their last driven levels when switched to input.
+Bits 3, 6 and 7 retain their last driven levels when switched to input.
 The emulator does not model charge decay on these pins.
+
+The CPU reads its internal registers at $0000 and $0001. On a CPU
+write, the RAM beneath the register captures the byte on the VIC-II
+bus during the first half of that clock. The VIC-II and REU access
+those physical RAM bytes directly. For example, a sprite at address
+zero displays the captured bytes in its first row. The PAL and NTSC
+tests cover writes during sprite pointer, refresh, idle and bitmap
+fetches, plus an REU swap that leaves the CPU port unchanged.
 
 | Low bits | $A000–$BFFF | $D000–$DFFF | $E000–$FFFF |
 | --- | --- | --- | --- |
@@ -1160,6 +1168,19 @@ payload through $FFFF. The loader writes it to physical RAM without
 triggering hardware registers. Restore the normal map before returning
 to BASIC. With the KERNAL hidden, programs must supply their own interrupt
 vectors or keep interrupts disabled.
+
+With I/O visible, the VIC-II registers repeat every 64 bytes from
+$D000 through $D3FF. The unused registers at $D02F through $D03F
+and their mirrors read as $FF. Unconnected bits in $D016, $D018
+and the VIC color registers read high. For example, setting the
+border to color 5 makes $D020 read back as $F5.
+
+Color RAM at $D800 through $DBFF stores only the low four bits.
+The high four bits on a CPU read come from the VIC bus during the
+first half of that clock. The same bus supplies all eight bits of
+an undriven IO1 or IO2 read. The firmware-free tests compare these
+reads with x64sc 3.9 in text, bitmap and extended-color modes on
+PAL and NTSC, with video capture both enabled and disabled.
 
 Run `python3 tests/banking.py` after building the CLI to exercise the
 memory maps, writes beneath ROM, execution across a bank boundary,
@@ -1481,6 +1502,66 @@ mains input. The SID and 1541 synchronization follow the machine clock.
 BASIC reports `PEEK(678)` as 0. The monitor keeps the same window size
 and pads the lower border. The older 64-clock NTSC chip is unsupported.
 The game suite selects the appropriate model for each checkpoint.
+
+Run `python3 tests/raster.py` with local firmware to check NTSC video
+against 511 VICE 3.9 x64sc references. Each generated program must match
+for three consecutive frames. The reference area is 384 by 200 pixels
+starting at (0,23) in an unfiltered 384 by 247 capture. It includes
+both side borders. The tests vary sprite priority, multicolor mode,
+X expansion, color and border timing. They also move sprites across
+the beam, change shared colors and pulse the screen width selector
+near the right border. Another 56 cases switch between 24 and 25 rows
+and 75 cancel sprite Y expansion during display. Nine cases reuse two sprite
+channels at three heights in a single frame. Twelve cases enable
+sprites or vertical expansion on clocks 53 through 58. A clock 56
+sprite enable misses the expansion test and gives sprite 0 too little
+warning to fetch its first byte. The suite also checks 180 timed
+INC/DEC writes to YSCROLL, 27 bitmap mode switches, six vertical
+delays and one full-screen FLI bitmap with a new matrix on each line.
+
+The firmware-free tests check CIA 2 bank changes during a bitmap fetch
+on PAL and NTSC. Switching between banks 1 and 2 exposes one byte
+from bank 3. Releasing a single low bank pin through $DD02 delays
+the change by one fetch. Stores into zero page and the stack page
+also respect bytes already fetched by the VIC.
+
+The sprite DMA tests time writes to sprite pointers, sprite data,
+the screen base and both CIA 2 bank registers across all eight slots.
+They check 1,536 combinations on PAL and NTSC with single and adjacent
+sprites. An INC or DEC can finish one clock later than STA before the
+CPU stalls because its last two bus cycles are writes.
+
+The firmware-free raster tests also sweep all eight sprites through
+X=256..511 against two sets of four fixed positions. The 73,728 collision
+samples cover standard, multicolor and double-width sprites. They
+include X=384..391, where the 6567R8 repeats the comparison and DMA
+can block either opportunity. Light pen tests cover all 65 clocks.
+Another 16,384 reads of $D012 check sprite DMA across the NTSC frame
+boundary with Y expansion on and off. Sprite Y values 0 through 6
+can match lines 256 through 262 before the counter wraps.
+The reuse tests change two active sprites' Y positions before wrap
+and compare reads of both the raster and collision registers with VICE.
+
+Collision IRQ tests check the return address on the CPU stack with
+execution continuous and with a host return after every instruction.
+They vary the overlap position one pixel at a time on PAL and NTSC.
+On NTSC they also enable raster and CIA 1 timer interrupts alongside
+the collision request to check which instruction gets interrupted.
+
+On PAL and NTSC the CPU can still read the previous raster number on
+the first clock of line zero. Tests check both raster registers and
+interrupt acknowledgement across that boundary. They also write the
+raster target through $D011 and $D012 during display and with rendering
+off. A new match sets the interrupt flag even if masked. Changing both
+the target and line together while they still match keeps an
+acknowledged interrupt cleared.
+
+The NTSC probes start synchronizing at line 249. Each failed pair of
+raster reads takes 129 clocks, moving the next attempt one clock earlier
+over two lines. This keeps the register changes on the intended scanline
+even with only seven lines above raster 255. The cycle 56 test opens
+the side border and checks that the final hires bitmap cell supplies
+the background color on both sides of the line break.
 
 The default is the MOS 6569. To try the later MOS 8565 timing, run
 `NTV64_VIC=8565 ./monitor/monitor games/crunch.prg` from the repo root.

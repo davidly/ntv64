@@ -727,7 +727,9 @@ static void keyboardStart() {
 }
 
 static void arcadeStart() {
-    advanceFrames(game=="sfirehawk64" && !vic::ntsc ? 502 : 500);
+    // The two raster schedules reach the same ten-point hit with
+    // the first fire press one frame later on PAL.
+    advanceFrames(game=="sfirehawk64" && !vic::ntsc ? 501 : 500);
     press(SDLK_f);
     advanceFrames(290);
     press(SDLK_f);

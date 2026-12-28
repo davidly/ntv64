@@ -56,7 +56,9 @@ def check():
     monitor = tree / 'monitor' / ('monitor.exe' if windows else 'monitor')
     for model, standard, extra, clocks, hz, checksum in (
         ('6569', 'PAL', '0', 9828000, 985248, '9c73432f'),
-        ('6567R8', 'NTSC', '1', 8547500, 1022727, '6f0e204b'),
+        # The benchmark reads D012. On the first clock of line zero
+        # the 6567R8 still returns the low byte of line 262.
+        ('6567R8', 'NTSC', '1', 8547500, 1022727, 'ec072ff1'),
     ):
         env = dict(os.environ, NTV64_VIC=model, NTV64_1541=extra, NTV64_PAL=extra,
                    SDL_VIDEODRIVER='invalid', SDL_AUDIODRIVER='invalid')
