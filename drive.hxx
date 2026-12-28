@@ -1,4 +1,5 @@
 #pragma once
+#include "machine.hxx"
 #include <cstdint>
 #include <array>
 #include <vector>
@@ -601,11 +602,11 @@ inline void advance(unsigned n) {
 // Carry fractional clocks and instruction overshoot between IEC accesses.
 inline void catchUp(int64_t lag=0) {
     running=true;
-    while (balance-lag>=985248 && !processor.jammed) {
-        auto count=std::min<int64_t>(60000,(balance-lag)/985248);
+    while (balance-lag>=machine::clockHz && !processor.jammed) {
+        auto count=std::min<int64_t>(60000,(balance-lag)/machine::clockHz);
         auto ran=processor.emulate(uint16_t(count));
         if (!ran) break;
-        balance-=int64_t(ran)*985248;
+        balance-=int64_t(ran)*machine::clockHz;
     }
     if (processor.jammed) balance=0;
     running=false;

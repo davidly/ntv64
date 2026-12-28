@@ -62,6 +62,8 @@ def check():
     test('timers')
     test('via')
     test('sid')
+    test('endurance', 'mos6502.cxx', sdl=True,
+         defines=('MONITOR', 'TEST_ENDURANCE', 'NTV64_NO_FIRMWARE'))
     test('sprites')
     test('cartridge', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
     test('raster', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)

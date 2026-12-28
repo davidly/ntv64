@@ -2,7 +2,7 @@
 from pathlib import Path
 
 
-def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0, mode=0, clock=31, sprite_x=120):
+def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0, mode=0, clock=31, sprite_x=120, ntsc=False):
     """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
     code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
 
@@ -62,7 +62,7 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
     emit('4c 00 c2')
     code.extend(bytes(512-len(code)))
 
-    # Lock onto a PAL line boundary with two raster reads 62 clocks apart.
+    # Lock onto a line boundary using two raster reads.
     emit('2c 11 d0 10 fb')
     store(0x18,8)
     initial = 0x3a if rmw == 0xee else 0x3c
@@ -72,7 +72,9 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
         emit("ad 16 d0 18 69 01 29 07 09 08 8d 16 d0")
     align = len(code)
     emit('ea ad 12 d0')
-    delay(58)
+    # The synchronizer samples one clock short of a full line.
+    assert not ntsc or change
+    delay(60 if ntsc else 58)
     emit('cd 12 d0')
     branch(align)
     for read, op in [('2c 11 d0',0x10), ('cd 12 d0',0xf0)]:
@@ -80,8 +82,8 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
             emit('a9 32')
         wait = len(code)
         emit(read)
-        code.extend([op,30])
-        delay(54)
+        code.extend([op,31 if ntsc else 30])
+        delay(56 if ntsc else 54)
         code.extend([0x4c,wait&255,0xc2])
 
     # Arrive on line 50 after cycle 18.
@@ -105,7 +107,7 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
         if collision:
             emit('ad 1e d0 ad 1f d0 a9 06 8d 19 d0')  # clear latches and IRQs
         store(0x15,3)
-        delay(11*63-18-86-7+clock-12-(14 if collision else 0))
+        delay(11*(65 if ntsc else 63)-18-86-7+clock-12-(14 if collision else 0))
         if collision:
             # Reuse the completed startup code for two reads eight
             # clocks apart and the pending collision interrupt flags.

@@ -91,7 +91,12 @@ int main() {
     std::vector<uint8_t> expected[2];
     ram[0x300]=0xa5;
     D64 medium;
-    for (int i=0;i<34;++i) {
+#ifdef TEST_ENDURANCE
+    constexpr int generations=4096;
+#else
+    constexpr int generations=32;
+#endif
+    for (int i=0;i<generations+2;++i) {
         int slot=i%2;
         medium=mountDisk(paths[slot]);
         insert(medium.rawImage(),&medium);
@@ -101,12 +106,18 @@ int main() {
             assert(medium.load("SLOT",data)==0);
             assert(data==expected[slot]);
         }
-        if (i<32) {
-            expected[slot].assign(253+i%5,i);
+        if (i<generations) {
+            // Cross sector boundaries and vary the content after byte 255.
+            auto& payload=expected[slot];
+            payload.resize(254*(1+i%16)+i%5-1);
+            for (unsigned j=0;j<payload.size();++j)
+                payload[j]=uint8_t(i+j*31+(i>>8));
+            payload[0]=uint8_t(i);
+            payload[1]=uint8_t(i>>8);
             assert(medium.save(i<2 ? "SLOT" : "@0:SLOT",expected[slot])==0);
         }
     }
-    puts("1541 disk exchanges and 32 independent overlay saves passed");
+    printf("1541 disk exchanges and %d independent overlay saves passed\n",generations);
     auto disk=mountDisk();
     insert(disk.rawImage(),&disk);
     auto stale=mountDisk();

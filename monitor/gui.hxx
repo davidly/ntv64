@@ -103,8 +103,9 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
         if (SDL_PointInRect(&point,&screen)) {
             int x=(point.x-screen.x)*width/screen.w;
             int y=(point.y-screen.y)*height/screen.h;
+            if (unsigned(vic::firstLine+y)>=vic::frameLines) return true;
             vic::pen.aim=(vic::firstLine+y)*vic::lineCycles+(vic::viewport+x)/8;
-            vic::pen.aimX=((404+vic::viewport+x)%504)/2;
+            vic::pen.aimX=vic::rasterX(vic::viewport+x)/2;
             return true;
         }
     }

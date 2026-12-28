@@ -21,6 +21,17 @@ class Audio {
     bool started=false,initialized=false;
     using Clock=std::chrono::steady_clock;
     Clock::time_point deadline;
+    unsigned paceRemainder=0;
+    // Carry sub-microsecond time across slices. Repeated truncation
+    // otherwise gains several seconds in a long silent session.
+    std::chrono::microseconds duration(unsigned cycles) {
+        uint64_t scaled=uint64_t(cycles)*1000000+paceRemainder;
+        paceRemainder=unsigned(scaled%Mos6581::clockHz);
+        return std::chrono::microseconds(scaled/Mos6581::clockHz);
+    }
+#ifdef TEST_ENDURANCE
+    friend struct AudioProbe;
+#endif
 
     static void SDLCALL play(void *user,Uint8 *bytes,int len) {
         Audio& a=*static_cast<Audio*>(user);
@@ -115,7 +126,7 @@ public:
     int slice() const {return started || paceProgram ? 4000 : 16000;}
     void pace(unsigned cycles) {
         deadline=std::max(deadline,Clock::now()-std::chrono::milliseconds(10));
-        deadline+=std::chrono::microseconds(cycles*1000000LL/Mos6581::clockHz);
+        deadline+=duration(cycles);
         std::this_thread::sleep_until(deadline);
     }
     void finish(unsigned cycles,bool waiting,bool realtime=true) {

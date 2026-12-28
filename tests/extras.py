@@ -43,6 +43,7 @@ def play(exe, name, *args, drive=False, restore=False):
 
 def main():
     os.environ.pop('NTV64_TEST_RESTORE', None)
+    os.environ['NTV64_VIC'] = '6569'
     script('build-roms.py')
     script('games/get-extras.py')
     with workspace() as tmp:
@@ -63,6 +64,15 @@ def main():
         for name in ('stercore_xd', 'death_weapon', 'dead_test'):
             if (games / (name + '.crt')).is_file():
                 play(exe, name)
+
+        print('NTSC gameplay checks', flush=True)
+        os.environ['NTV64_VIC'] = '6567R8'
+        for name in ('pong', 'hammurabi', 'ghosthour', 'hangman-xl-packed',
+                     'TinyBubbles', 'panik_boom'):
+            play(exe, name)
+        for name in ('sfirehawk64.prg', 'stercore_xd.crt', 'death_weapon.crt', 'dead_test.crt'):
+            if (games / name).is_file():
+                play(exe, (games / name).stem)
 
 
 if __name__ == '__main__':

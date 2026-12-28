@@ -592,3 +592,7 @@ pass 50000000 drive/1541-testsuite/tests/pc64-tsxn.prg
 pass 50000000 drive/1541-testsuite/tests/pc64-txan.prg
 pass 50000000 drive/1541-testsuite/tests/pc64-txsn.prg
 pass 50000000 drive/1541-testsuite/tests/pc64-tyan.prg
+
+pass 16000000 CIA/CIA-AcountsB/cmp-b-counts-a-new_ntsc.prg 6567R8 6526A
+pass 16000000 CIA/CIA-AcountsB/cmp-b-counts-a-old_ntsc.prg 6567R8
+pass 120000000 CIA/tod/stability-ntsc.prg 6567R8

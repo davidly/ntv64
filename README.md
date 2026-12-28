@@ -402,6 +402,17 @@ with both the host loader and the 1541 ROM. It also checks Mineshaft Gap
 when its optional D64 is present. The latter test saves a bunker to a
 temporary disk copy and checks its map in a new process. To fetch the thirty games separately, use `python3 games/get-extras.py`.
 
+The suite runs the full PAL set first, then repeats Ping Pong, Hammurabi,
+Ghost Hour, Hangman XL, Tiny Bubbles and Panik Boom on the NTSC 6567R8.
+It also repeats Space Firehawk, Stercore XD, Death Weapon and Dead Test
+when their files are present. Input timing differs between models. For
+example, Stercore XD alternates the player sprite while the shield is
+active. The NTSC test checks the blink before steering to the same X
+position as the PAL test.
+
+Use PAL for the pinned Raid on Fort Knox Deluxe disk. With a 1541 ROM
+its loader stalled on NTSC in both ntv64 and VICE 3.9 x64sc.
+
 The suite also checks these optional standalone games from
 [Dr. Mortal Wombat](https://drmortalwombat.itch.io/). Put the original PRGs
 in `games/extras/`. They run without the 1541 option. For example, run
@@ -718,6 +729,36 @@ The first vector run downloads about 1.1 GiB to
 directory and enable the vector tests. You can combine `--games` with
 `--opcodes` or `--cache PATH`.
 
+### Endurance tests
+
+The short clock and audio checks run in `--ci`. For longer sessions use
+the local ROMs and run any of these commands from the repository root.
+
+```sh
+python3 tests/endurance.py
+python3 tests/endurance.py --games --saves 1024 --geos /tmp/GEOS64.ZIP
+python3 tests/endurance.py --sanitize --cycles 10000000 --games --frames 2000 --saves 4
+```
+
+The default run alternates two temporary disks for 4,096 save and reload
+checks. It exercises the audio queue and compares the 6510, VIC-II, CIA,
+SID and drive clocks over five billion C64 cycles. Both CPUs execute
+three-cycle loops. The drive can finish up to two clocks behind because
+it waits for enough time to execute a whole instruction. The silent
+playback clock carries fractional microseconds across CPU slices.
+
+* `--saves N` also runs N BASIC saves through the 1541 ROM. Each save
+  is loaded in fresh processes using both disk backends.
+* `--games` uses temporary copies of `TinyBubbles.d64`, `panik_boom.prg`
+  and `sfirehawk64.prg` from `games/extras`. After each game's normal
+  checks it sends movement and fire input for a million additional PAL
+  frames, about 5.5 emulated hours per game. Set `--frames` to a multiple
+  of 200 for shorter runs. The runner checks frame progress, CPU jams
+  and prolonged static screens. It cannot tell whether a level was won.
+* `--geos PATH` runs the separate GEOS suite five times using your archive.
+* `--sanitize` enables AddressSanitizer and UndefinedBehaviorSanitizer for
+  the native endurance builds on Unix. The separate GEOS build is unchanged.
+
 ## Cartridges
 
 Both frontends accept a C64 CRT container as the program argument. Use
@@ -796,15 +837,15 @@ python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 591 regression cases to pass. The optional `--survey` flag includes
+all 594 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-591 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+594 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
-| PAL diagnostics | Passed | Open |
+| Diagnostics | Passed | Open |
 | --- | ---: | ---: |
 | C64 banking, open I/O and EasyFlash | 3 | 0 |
-| CIA | 127 | 0 |
+| CIA | 130 | 0 |
 | CPU | 25 | 0 |
 | REU | 25 | 0 |
 | SID | 29 | 0 |
@@ -815,11 +856,12 @@ completion and verifies the screen text against a stored digest.
 | 1541 G64 scans, speed and track alignment | 10 | 0 |
 | 1541 D64 scans, defaults, disk ID, speed, skew, VIA and mechanics | 36 | 0 |
 | 1541 open bus, interrupts, self-test, IEC timing, format, write protection and sustained reads | 9 | 0 |
-| **Total** | **591** | **0** |
+| **Total** | **594** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
-An optional final column selects a VIC revision or the newer 6526A CIA.
+Optional columns select the VIC revision and/or the newer 6526A CIA.
+Three CIA cases explicitly select NTSC for timer cascading and TOD stability.
 The CIA cases include both interrupt delays, serial transfers and direction
 changes on both chips, and PAL time-of-day divider and alarm tests. The
 4485-specific serial variant and interactive port tests are excluded.
@@ -1350,6 +1392,15 @@ each sprite fetch phase, X writes on either side of a match, and the
 last blocked and first available X matches during reload.
 
 ### PAL VIC-II timing options
+
+For NTSC, run `NTV64_VIC=6567R8 ./ntv64` or
+`NTV64_VIC=6567R8 ./monitor/monitor`. In PowerShell set
+`$env:NTV64_VIC="6567R8"` before launching. This selects 65 clocks per
+line, 263 lines per frame, a 1,022,727 Hz machine clock and 60 Hz CIA
+mains input. The SID and 1541 synchronization follow the machine clock.
+BASIC reports `PEEK(678)` as 0. The monitor keeps the same window size
+and pads the lower border. The older 64-clock NTSC chip is unsupported.
+The game suite selects the appropriate model for each checkpoint.
 
 The default is the MOS 6569. To try the later MOS 8565 timing, run
 `NTV64_VIC=8565 ./monitor/monitor games/crunch.prg` from the repo root.

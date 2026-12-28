@@ -1,13 +1,15 @@
 #pragma once
+#include "machine.hxx"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
-// Digital SID model. Oscillators and envelopes advance in PAL chip cycles.
+// Digital SID model. Oscillators and envelopes advance in machine clock cycles.
 // The analog filter and chip-to-chip variation remain approximate.
 class Mos6581 {
 public:
-    static constexpr int clockHz=985248, sampleHz=48000;
+    static inline const unsigned& clockHz=machine::clockHz;
+    static constexpr int sampleHz=48000;
 private:
     uint8_t reg[25]={};
     // 6581 combined waveforms. Calibrated from OSC3 phase sweeps of

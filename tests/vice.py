@@ -1,4 +1,4 @@
-"""Run PAL C64 exit-code diagnostics from a local VICE-testprogs checkout."""
+"""Run C64 exit-code diagnostics from a local VICE-testprogs checkout."""
 import argparse
 import hashlib
 import os
@@ -59,12 +59,13 @@ def main():
                 continue
             if args.drive_only and not name.startswith('drive/'):
                 continue
-            new_cia = revision == ['6526A']
-            model = revision[0] if revision and not new_cia else '6569'
+            new_cia = revision[-1:] == ['6526A']
+            vic = revision[:-1] if new_cia else revision
+            model = vic[0] if vic else '6569'
             env['NTV64_CIA'] = '6526A' if new_cia else '6526'
-            if len(revision)>1 or model not in ('6569', '6569R1', '8565'):
+            if len(vic)>1 or model not in ('6567R8', '6569', '6569R1', '8565'):
                 raise ValueError(line)
-            case = f'{name} ({revision[0]})' if revision else name
+            case = f'{name} ({" ".join(revision)})' if revision else name
             if status == 'open' and not args.survey:
                 continue
             image, _, entry = name.partition('#')

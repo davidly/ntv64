@@ -425,6 +425,7 @@ static void reset() {
     const char *ciaModel=std::getenv("NTV64_CIA");
     cia::original=ciaModel && !strcmp(ciaModel,"6526");
     const char *model=std::getenv("NTV64_VIC");
+    vic::setTiming(model && (!strcmp(model,"6567R8") || !strcmp(model,"6567")));
     vic::mos8565=model && !strcmp(model,"8565");
     vic::mos6569r1=model && !strcmp(model,"6569R1");
     vic::pen={};

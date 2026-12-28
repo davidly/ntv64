@@ -1,4 +1,5 @@
 #pragma once
+#include "machine.hxx"
 #include <cstdint>
 #include "cia.hxx"
 
@@ -260,9 +261,9 @@ inline void advance(unsigned cycles) {
         chips[0].advance(cycles);
         chips[1].advance(cycles);
     }
-    mainsPhase+=cycles*50;
-    while (mainsPhase>=985248) {
-        mainsPhase-=985248;
+    mainsPhase+=cycles*machine::mainsHz;
+    while (mainsPhase>=machine::clockHz) {
+        mainsPhase-=machine::clockHz;
         for (auto& chip:chips)
             if (chip.tod.pulse(chip.timers[0].control&128)) chip.alarmMatch();
     }

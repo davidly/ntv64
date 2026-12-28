@@ -314,14 +314,20 @@ static void bubbles() {
     press(SDLK_f,15);
     advanceFrames(85);
     int x=memory[0xd002];
-    press(SDLK_d,25);
+    press(SDLK_d,vic::ntsc ? 17 : 25);
     check(memory[0xd002]>x,"aim right");
     advanceFrames(75);
     press(SDLK_f);
     advanceFrames(70);
     // Custom screen codes 0..9, five digits at row 3 column 34.
-    const uint8_t fifty[]={0,0,0,5,0};
-    check(!memcmp(memory+0x400+3*40+34,fifty,5),"50 points after three shots");
+    if (vic::ntsc) {
+        advanceFrames(80);
+        press(SDLK_f);
+        advanceFrames(80);
+    }
+    const uint8_t score[]={0,0,0,uint8_t(vic::ntsc ? 7 : 5),0};
+    check(!memcmp(memory+0x400+3*40+34,score,5),
+          vic::ntsc ? "70 points after four shots" : "50 points after three shots");
     puts("Tiny Bubbles passed: stack autostart, IRQ, aim, shots and score");
 }
 
@@ -636,8 +642,8 @@ static void panik() {
     check(hasText("A099") && memory[0xd000]==176,"initial ammo and player");
     press(SDLK_a,50);
     advanceFrames(40);
-    press(SDLK_f,11);
-    check(memory[0xd000]<176 && hasText("A097") && hasText("X0001"),"move and fire");
+    press(SDLK_f,vic::ntsc ? 22 : 11);
+    check(memory[0xd000]<176 && hasText(vic::ntsc ? "A096" : "A097") && hasText("X0001"),"move and fire");
     puts("Panik Boom passed");
 }
 
@@ -721,7 +727,7 @@ static void keyboardStart() {
 }
 
 static void arcadeStart() {
-    advanceFrames(game=="sfirehawk64" ? 502 : 500);
+    advanceFrames(game=="sfirehawk64" && !vic::ntsc ? 502 : 500);
     press(SDLK_f);
     advanceFrames(290);
     press(SDLK_f);
@@ -831,7 +837,7 @@ int main(int argc,char **argv) {
         check(loadProgram(path.c_str()),"load cartridge");
         audio.paceProgram=false;
         if (game=="dead_test") {
-            advanceFrames(2150);
+            advanceFrames(vic::ntsc ? 2500 : 2150);
             for (int row=2;row<=5;++row) {
                 auto result=memory+0x400+40*row+13;
                 check(result[0]==15 && result[1]==11,"Ultimax diagnostic OK");
@@ -841,9 +847,15 @@ int main(int argc,char **argv) {
             press(SDLK_f,10);
             advanceFrames(85);
             auto x=[] { return memory[0xd000]+256*(memory[0xd010]&1); };
+            bool ntscShield=vic::ntsc && game=="stercore_xd";
+            if (ntscShield) {
+                // The shield alternately hides and shows sprite zero.
+                check(memory[0xd015]==0xfe && x()==72,"shield blink");
+                advanceFrames(1);
+            }
             int start=x();
             check(memory[0xd015]==255 && start==(game=="stercore_xd"?72:172),"game start");
-            press(SDLK_d,28);
+            press(SDLK_d,ntscShield ? 46 : 28);
             advanceFrames(10);
             check(x()==(game=="stercore_xd"?128:284),"move player right");
         }
@@ -965,4 +977,33 @@ int main(int argc,char **argv) {
     else if (game=="caruso-many") scene(146,0x80d7d7dc);
     else if (game=="caruso-split") scene(142,0x737755c5);
     else if (!standalone()) return 2;
+#ifdef TEST_ENDURANCE
+    if (const char *value=std::getenv("NTV64_ENDURANCE")) {
+        int total=std::atoi(value);
+        check(total>0 && total%200==0,"expected positive multiple of 200 frames");
+        unsigned changes=0,previous=0,stale=0;
+        auto start=vic::frames;
+        for (int k=0;k<total/200;++k) {
+            auto move=k%2 ? SDLK_d : SDLK_a;
+            press(move,20);
+            press(SDLK_f,20);
+            advanceFrames(160);
+            check(!cpu.jammed,"CPU jam");
+            unsigned hash=2166136261u;
+            for (auto color:pixels) hash=(hash^color)*16777619u;
+            if (k && hash!=previous) {
+                ++changes;
+                stale=0;
+            } else if (k) ++stale;
+            check(stale<50,"unchanged display for 10000 frames");
+            previous=hash;
+            if ((k+1)%50==0 || k+1==total/200) {
+                check(vic::frames-start==unsigned(k+1)*200,"frame count");
+                printf("%s %d frames, %u screen changes, PC $%04x, hash %08x\n",
+                       game.c_str(),(k+1)*200,changes,cpu.pc,hash);
+                fflush(stdout);
+            }
+        }
+    }
+#endif
 }

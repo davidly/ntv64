@@ -895,6 +895,21 @@ static void demo() {
     assert(differences==16);
     puts("128 collision pairs passed (16 second reads per chip differ from x64sc), 24 borders passed");
 
+    // x64sc 3.9, MOS 6567R8, active area at (32,23) in a 384x247 capture.
+    SDL_setenv("NTV64_VIC","6567R8",1);
+    for (auto probe : {std::make_pair("games/ntsc14.prg",0xb0b39c76d6d2e4beULL),
+                       std::make_pair("games/ntsc25.prg",0xc9cfb08d1289206fULL),
+                       std::make_pair("games/ntsc36.prg",0x450b20349f73bdb5ULL),
+                       std::make_pair("games/ntsc54.prg",0xda5aabe20f7b6293ULL)}) {
+        startProbe(probe.first);
+        // The lock can take a whole extra frame on the shorter raster.
+        // Compare frame 13, including frames spent synchronizing.
+        frame();
+        assert(activeHash(true)==probe.second);
+    }
+    SDL_setenv("NTV64_VIC","6569",1);
+    puts("Four NTSC border probes matched x64sc");
+
     manifest=fopen("games/sprites.txt","r");
     assert(manifest);
     checked=0;
@@ -1362,4 +1377,23 @@ int main() {
     drive::catchUp();
     assert(drive::serial.r[0]==8 && drive::processor.pc==0x203 && !drive::balance);
     puts("PAL raster passed: all scroll offsets, DEN latch, reads, writes, IRQ and CIA time");
+
+    SDL_setenv("NTV64_VIC","6567R8",1);
+    for (unsigned i=0;i<8;++i) {
+        for (unsigned extra=0;extra<=1;++extra) {
+            prepare();
+            assert(vic::ntsc && vic::frameCycles==17095 && vic::lineCycles==65);
+            vic::phase=100*65;
+            memory[0xd015]=1<<i;
+            memory[0xd001+2*i]=100;
+            assert(vic::busWait(0,55+2*i+extra,0)==extra*5);
+        }
+    }
+    prepare();
+    memory[0x2000]=0x4c;
+    memory[0x2001]=0;
+    memory[0x2002]=0x20;
+    while (vic::frames<3) cpu.emulate(2000);
+    assert(vic::frames==3);
+    puts("NTSC raster passed: 65 clocks, 263 lines and eight sprite DMA windows");
 }

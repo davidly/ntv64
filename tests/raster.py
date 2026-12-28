@@ -227,5 +227,7 @@ with workspace() as tmp:
                 name = f'edge{clock}'
                 build(name, change=(0x16, clock))
                 print(f'games/{name}.prg {expected:x}', file=manifest)
+    for clock in (14, 25, 36, 54):
+        build(f'ntsc{clock}', change=(0x16, clock), ntsc=True)
     for name in ('raster', 'cartridge'):
         device(name, 'mos6502.cxx', sdl=True, cwd=tmp)

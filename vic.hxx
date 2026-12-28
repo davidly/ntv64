@@ -1,4 +1,5 @@
 #pragma once
+#include "machine.hxx"
 #include <array>
 #include <algorithm>
 #include <cstdint>
@@ -8,8 +9,29 @@
 extern const uint8_t *characterROM;
 
 namespace vic {
-// PAL raster position in elapsed system clocks, including CPU stalls.
-constexpr unsigned lineCycles=63, frameCycles=312*lineCycles;
+// Raster position in system clocks including CPU stalls. Sprite zero
+// starts on cycle 58 on PAL and cycle 59 on the 65-cycle NTSC chip.
+inline bool ntsc=false;
+inline unsigned lineCycles=63,frameLines=312,frameCycles=19656;
+inline unsigned spriteStart=57,earlySlots=10;
+inline int lineDots=504;
+inline void setTiming(bool useNTSC) {
+    ntsc=useNTSC;
+    machine::clockHz=ntsc ? 1022727 : 985248;
+    machine::mainsHz=ntsc ? 60 : 50;
+    lineCycles=ntsc ? 65 : 63;
+    frameLines=ntsc ? 263 : 312;
+    frameCycles=frameLines*lineCycles;
+    lineDots=8*lineCycles;
+    spriteStart=ntsc ? 58 : 57;
+    earlySlots=16-(lineCycles-spriteStart);
+}
+// The 6567R8 repeats eight horizontal positions near the end of
+// the line. The active picture starts on the same dot on both chips.
+inline unsigned rasterX(unsigned t) {
+    if (!ntsc) return (404+t)%504;
+    return (412+t-(t>=496 ? 8 : 0))%512;
+}
 inline unsigned phase=0;
 inline bool mos8565=false,mos6569r1=false;
 
@@ -32,11 +54,11 @@ struct LightPen {
         pulse=false;
         if (latched || !(edge || held || hit)) return;
         latched=true;
-        if (row==311 && dot) return;
+        if (row+1==frameLines && dot) return;
         // PB4 has already advanced to the clock following the write.
         // X counts pairs of dots. The 8565 samples one pair earlier.
-        unsigned x=((404+8*dot)%504)/2-(mos8565 ? 1 : 0);
-        memory[0xd013]=held ? 0xd1 : hit ? aimX : x;
+        unsigned x=rasterX(8*dot)/2-(mos8565 ? 1 : 0);
+        memory[0xd013]=held ? (ntsc ? 0xd5 : 0xd1) : hit ? aimX : x;
         memory[0xd014]=uint8_t(row);
         if (!mos6569r1 || held) memory[0xd019]|=8;
     }
@@ -51,7 +73,7 @@ inline void collision(unsigned address,unsigned sprites) {
 }
 inline bool irqPending() { return memory[0xd019]&memory[0xd01a]&15; }
 inline unsigned untilSample() {
-    constexpr unsigned sample=251*lineCycles;
+    const unsigned sample=251*lineCycles;
     return phase<sample ? sample-phase : frameCycles-phase+sample;
 }
 // The 6510 polls IRQ on the penultimate instruction cycle. A raster
@@ -84,10 +106,10 @@ struct SpriteDMA {
     // The CPU can finish an instruction after crossing a raster boundary.
     // Keep earlier data intact until the renderer catches up.
     Data lines[4]{};
-    Data& lineData(unsigned row) { return lines[row%4]; }
+    Data& lineData(unsigned row) { return lines[row==frameLines ? 0 : row%4]; }
 
     void sample(unsigned row,unsigned dot) {
-        if (dot==54) request=fetch=0;
+        if (dot==spriteStart-3) request=fetch=0;
         for (int i=0;i<8;++i) {
             unsigned bit=1u<<i;
             if (!(active&bit) && (memory[0xd015]&bit) &&
@@ -100,7 +122,7 @@ struct SpriteDMA {
             request|=31u<<(2*i);
             fetch|=3u<<(2*i+3);
         }
-        if (dot==55) repeat=(repeat^active)&memory[0xd017];
+        if (dot==spriteStart-2) repeat=(repeat^active)&memory[0xd017];
     }
 
     void expansionWrite(uint8_t value,unsigned cycles) {
@@ -130,10 +152,10 @@ struct SpriteDMA {
     // Sprite 0 starts on PAL cycle 58. The pairs for 3..7 wrap to
     // cycles 1..10. Their data belongs to the same displayed line.
     void access(unsigned row,unsigned dot,unsigned half) {
-        unsigned slot=dot>=57 ? dot-57 : dot+6;
+        unsigned slot=dot>=spriteStart ? dot-spriteStart : dot+lineCycles-spriteStart;
         unsigned i=slot/2;
-        auto& data=lineData(dot>=57 ? row+1 : row);
-        if (dot==57 && !half) {
+        auto& data=lineData(dot>=spriteStart ? row+1 : row);
+        if (dot==spriteStart && !half) {
             display&=active;
             for (int n=0;n<8;++n) {
                 mc[n]=base[n];
@@ -173,26 +195,27 @@ inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
             if (dma.active && dot<=15 && dot+count>15) dma.advanceRow();
             break;
         }
-        if (dot==54 || dot==55) dma.sample(row,dot);
-        if (dot>=57 || dot<10) dma.access(row,dot,0);
+        unsigned warning=spriteStart-3;
+        if (dot==warning || dot==warning+1) dma.sample(row,dot);
+        if (dot>=spriteStart || dot<earlySlots) dma.access(row,dot,0);
         if (dot==15 && dma.active) dma.advanceRow();
         bool blocked=false;
-        if (dot>=54 || dot<10) {
-            unsigned slot=1u<<(dot>=54 ? dot-54 : dot+9);
+        if (dot>=warning || dot<earlySlots) {
+            unsigned slot=1u<<(dot>=warning ? dot-warning : dot+lineCycles-warning);
             blocked=(dma.request&slot) && (!(writes&1) || (dma.fetch&slot));
 #ifdef TEST_SCROLL
             if (blocked) ++spriteClocks;
 #endif
-        } else if (bad && dot>=11 && (dot>=14 || !(writes&1))) {
+        } else if (bad && dot>=11 && dot<54 && (dot>=14 || !(writes&1))) {
             // No CPU access can change YSCROLL before cycle 55.
             if (dot<15 && dma.active) dma.advanceRow();
-            if (pen.aim>=0 && pen.aim/63==int(row) && pen.aim%63<54)
-                pen.clock(row,pen.aim%63);
+            if (pen.aim>=0 && unsigned(pen.aim)/lineCycles==row && pen.aim%lineCycles<54)
+                pen.clock(row,pen.aim%lineCycles);
             delay+=54-dot;
             dot=54;
             continue;
         }
-        if (dot>=57 || dot<10) dma.access(row,dot,1);
+        if (dot>=spriteStart || dot<earlySlots) dma.access(row,dot,1);
         if (blocked) ++delay;
         else {
             writes>>=1;
@@ -200,7 +223,7 @@ inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
         }
         if (++dot==lineCycles) {
             dot=0;
-            row=(row+1)%312;
+            row=(row+1)%frameLines;
         }
     }
 #ifdef TEST_SCROLL
@@ -382,7 +405,7 @@ struct Pipeline {
     void scrollWrite(unsigned elapsed,uint8_t value,uint8_t nextOpcode) {
         unsigned y=line(elapsed-1);
         int clock=(phase+elapsed-1)%lineCycles+1;
-        if (clock==63 || y<48 || y>247 || !displayLatched) return;
+        if (clock==lineCycles || y<48 || y>247 || !displayLatched) return;
         bool was=!((y^memory[0xd011])&7), now=!((y^value)&7);
         if (was==now) return;
         // Even a single phase-one match starts the sequencer. If it
@@ -390,7 +413,7 @@ struct Pipeline {
         if (clock<14 && was) display=true;
         if (clock<12) return;
         // A match after the RC test awakens the sequencer for the next
-        // line without clocking RC. Cycle 63 has no following sample.
+        // line without clocking RC. The last clock has no following sample.
         if (clock>=58) {
             if (now) wake=true;
             return;
@@ -489,7 +512,7 @@ inline void paint(unsigned line,int limit) {
     // Replay DMA in beam order. The CPU may already have fetched the
     // next line, but each byte enters the shifter on its own half-clock.
     auto reg=memory+0xd000;
-    uint8_t occupied[504]{};
+    uint8_t occupied[520]{};
     for (int i=0;i<8;++i) {
         int mask=1<<i;
         auto& sh=pipe.shift[i];
@@ -497,22 +520,23 @@ inline void paint(unsigned line,int limit) {
         bool next=dma.lineData(line+1).visible&mask;
         if (!next && !sh.armed && !sh.remaining) continue;
         int raw=reg[2*i]+((reg[0x10]&mask)?256:0);
-        int target=raw>=504 ? -1 : raw<404 ? raw+100 : raw-404;
+        int target=ntsc ? (raw<412 ? raw+100 : raw-412) :
+                          (raw>=504 ? -1 : raw<404 ? raw+100 : raw-404);
         // Sprite X comparison starts four dots before the CPU clock
         // used for the DMA fetch. Sprite 3 wraps across the line boundary.
-        int pointerTime=(57*8-4+16*i)%504;
+        int pointerTime=(int(spriteStart)*8-4+16*i)%lineDots;
         // On the first line of sprites 3..7 the shifter still holds
         // idle bus data at the late X compare. R1 also matches $163
         // one dot late without suppressing the normal sprite row.
         bool idleRow=i>=3 && next && !(data.visible&mask);
         if (idleRow && mos6569r1 && target==455) target=456;
-        int arm=idleRow ? 456 : 460;
+        int arm=int(spriteStart)*8+(idleRow ? 0 : 4);
         int t=first;
         while (t<limit) {
             // PAL dot offsets follow VICE viciisc/vicii-draw-cycle.c.
             // Hold the last pixel during DMA, stop the old stream, then
             // transfer all three fetched bytes before reopening X compare.
-            int slot=(t+504-pointerTime)%504;
+            int slot=(t+lineDots-pointerTime)%lineDots;
             bool halted=slot>=3 && slot<15;
             if (t==arm) {
                 sh.armed=next;
@@ -534,7 +558,7 @@ inline void paint(unsigned line,int limit) {
                 int event=limit;
                 if (sh.armed && target>t) event=std::min(event,target);
                 if (t<arm) event=std::min(event,arm);
-                int reload=(pointerTime+12)%504;
+                int reload=(pointerTime+12)%lineDots;
                 if (t<reload) event=std::min(event,reload);
                 t=event;
                 continue;
@@ -571,9 +595,16 @@ inline void paint(unsigned line,int limit) {
 
 inline void scanLine(unsigned line) {
     if (capture || rasterEnabled()) {
-        paint(line,504);
+        paint(line,lineDots);
         pipe.finish(line);
-        if (line==firstLine+height-1) {
+        if (line+1==std::min(unsigned(firstLine+height),frameLines)) {
+            // Keep the monitor geometry and 320x200 picture fixed.
+            // Pad the shorter NTSC raster with the lower border color.
+            if (ntsc) {
+                int offset=width*(frameLines-firstLine);
+                std::fill(pictures[drawing].begin()+offset,pictures[drawing].end(),border|(memory[0xd020]&15));
+                std::fill(layers[drawing].begin()+offset,layers[drawing].end(),0);
+            }
             drawing^=1;
             ++frames;
         }
@@ -583,7 +614,7 @@ inline void scanLine(unsigned line) {
     unsigned compare=memory[0xd012]+2*(memory[0xd011]&128);
     // Masking the IRQ line does not stop the raster match latch. The
     // KERNAL checks line 311 this way to select the PAL timer divisor.
-    freshRaster=(line+1)%312==compare && !(memory[0xd019]&1);
+    freshRaster=(line+1)%frameLines==compare && !(memory[0xd019]&1);
     if (freshRaster) memory[0xd019]|=1;
 }
 
@@ -625,11 +656,11 @@ inline uint8_t floatingBus(unsigned cycles) {
         if (pipe.display && pipe.fetched>int(dot-15)) return pipe.graphics[dot-15];
         return *source(memory[0xd011]&64 ? 0x39ff : 0x3fff);
     }
-    if (dot>=57 || dot<10) {
-        unsigned slot=(dot+6)%lineCycles;
+    if (dot>=spriteStart || dot<earlySlots) {
+        unsigned slot=(dot+lineCycles-spriteStart)%lineCycles;
         unsigned i=slot/2;
         if (!(slot&1)) return *source(screenBase()+1016+i);
-        if (dma.active&(1<<i)) return dma.lineData(i<3?row+1:row).bytes[i][1];
+        if (dma.active&(1<<i)) return dma.lineData(dot>=spriteStart?row+1:row).bytes[i][1];
     }
     return *source(0x3fff);
 }
