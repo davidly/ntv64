@@ -38,6 +38,40 @@ struct Timer {
 };
 struct Chip {
     Timer timers[2];
+    // Timer A supplies two half-clocks per output bit. One more
+    // byte can wait in SDR while the current byte shifts out.
+    unsigned serialClocks=0, serialDelay=0;
+    bool serialQueued=false;
+    uint8_t sdr=0,serialShift=0;
+    unsigned received=0;
+    bool cnt=true,sp=true,cntEdge=false;
+    bool serialOutput() const { return timers[0].control&64; }
+
+    // A peripheral drives CNT and SP in input mode. Only rising CNT
+    // edges shift data. SDR holds the previous byte until bit eight.
+    void serialInput(bool clock,bool data) {
+        if (serialOutput()) return;
+        bool rise=!cnt && clock;
+        cnt=clock;
+        sp=data;
+        if (!rise) return;
+        cntEdge=true;
+        serialShift=uint8_t((serialShift<<1)|sp);
+        if (++received==8) {
+            received=0;
+            sdr=serialShift;
+            flags|=8;
+            if (!asserted && (flags&mask)) {
+                update();
+                delay=original ? 2 : 1;
+            }
+        }
+    }
+    void writeSerial() {
+        if (!(timers[0].control&64)) return;
+        if (serialClocks && serialClocks<16) serialQueued=true;
+        else serialClocks=16;
+    }
     TimeOfDay tod;
     void alarmMatch() {
         flags|=4;
@@ -65,7 +99,7 @@ struct Chip {
         deferNmi=false;
         icrBit7Clocks=icrBit7Clocks>cycles ? icrBit7Clocks-cycles : 0;
         // Skip quiet clocks when B is idle and A cannot reach zero.
-        if (!b.stages && !b.load && !(b.control&1) && !a.load &&
+        if (!cntEdge && !serialDelay && !b.stages && !b.load && !(b.control&1) && !a.load &&
             ((!a.stages && !(a.control&1)) ||
              (a.stages==3 && (a.control&33)==1 && a.count>cycles))) {
             if (a.stages) a.count-=cycles;
@@ -77,8 +111,28 @@ struct Chip {
         for (unsigned i=0;i<cycles;++i) {
             if (delay) --delay;
             unsigned mode=(b.control>>5)&3;
-            if (a.clock(!(a.control&32))) flags|=1;
-            bool bPulse=b.clock(!mode || (mode>=2 && a.pulse));
+            if (serialDelay && !--serialDelay) flags|=8;
+            if (a.clock((a.control&32) ? cntEdge : true)) {
+                flags|=1;
+                // The final data bit goes out on the falling edge.
+                // The completion flag follows after three chip clocks.
+                if (serialClocks) {
+                    if (serialClocks==16) serialShift=sdr;
+                    cnt=serialClocks&1;
+                    if (!cnt) {
+                        sp=serialShift&128;
+                        serialShift<<=1;
+                    }
+                }
+                if (serialClocks==2) serialDelay=3;
+                if (serialClocks && !--serialClocks) {
+                    if (serialQueued) serialClocks=16;
+                    serialQueued=false;
+                }
+            }
+            bool bPulse=b.clock(!mode || (mode==1 && cntEdge) ||
+                                (mode>=2 && a.pulse && (mode==2 || cnt)));
+            cntEdge=false;
             if (bPulse && !(original && ackClocks==3)) flags|=2;
             if (ackClocks) --ackClocks;
             // The 6526 can lose timer B's flag after an ICR read
@@ -91,6 +145,7 @@ struct Chip {
     }
     uint8_t read(unsigned reg) {
         if (reg>=8 && reg<=11) return tod.read(reg-8);
+        if (reg==12) return sdr;
         if (reg==13) {
             ackClocks=3;
             uint8_t status=flags|(asserted && delay<2 ? 128 : 0);
@@ -111,6 +166,9 @@ struct Chip {
     void write(unsigned reg,uint8_t value) {
         if (reg>=8 && reg<=11) {
             if (tod.write(reg-8,value,timers[1].control&128)) alarmMatch();
+        } else if (reg==12) {
+            sdr=value;
+            writeSerial();
         } else if (reg==13) {
             if (value&128) mask|=value&31;
             else mask&=~value;
@@ -121,7 +179,16 @@ struct Chip {
                 delay=0;
             }
             update();
-        } else if (reg>=14) timers[reg-14].configure(value);
+        } else if (reg>=14) {
+            if (reg==14 && serialOutput()!=bool(value&64)) {
+                cnt=sp=true;
+                cntEdge=false;
+                received=serialShift=0;
+                serialClocks=serialDelay=0;
+                serialQueued=false;
+            }
+            timers[reg-14].configure(value);
+        }
         else {
             auto& t=timers[(reg-4)/2];
             if (reg&1) {
@@ -144,11 +211,25 @@ struct Chip {
     }
 };
 inline Chip chips[2];
-inline bool timerRegister(unsigned reg) { return (reg>=4 && reg<=11) || reg>=13; }
+inline bool timerRegister(unsigned reg) { return reg>=4; }
+inline bool serialCable=false;
 inline unsigned mainsPhase=0;
 inline void advance(unsigned cycles) {
-    chips[0].advance(cycles);
-    chips[1].advance(cycles);
+    // Optional user-port jumper between the two CIAs. Keep both
+    // timers in lockstep so an instruction cannot hide a clock edge.
+    if (serialCable && chips[0].serialOutput()!=chips[1].serialOutput()) {
+        unsigned tx=chips[1].serialOutput();
+        auto& sender=chips[tx];
+        auto& receiver=chips[1-tx];
+        for (unsigned i=0;i<cycles;++i) {
+            sender.advance(1);
+            receiver.advance(1);
+            receiver.serialInput(sender.cnt,sender.sp);
+        }
+    } else {
+        chips[0].advance(cycles);
+        chips[1].advance(cycles);
+    }
     mainsPhase+=cycles*50;
     while (mainsPhase>=985248) {
         mainsPhase-=985248;

@@ -27,6 +27,24 @@ static double energy(int mode,int cutoff) {
 }
 
 int main() {
+    // Gate rises one clock before the rate-0 comparison. A slower
+    // decay setting on that clock makes attack miss the comparison.
+    for (unsigned decay:{0u,1u}) {
+        Mos6581 chip;
+        chip.advance(8);
+        chip.write(19,decay);
+        chip.write(18,1);
+        chip.advance(4);
+        assert(!chip.envelope3());
+        chip.advance(1);
+        assert(chip.envelope3()==(decay ? 0 : 1));
+        if (decay) {
+            chip.advance(32766);
+            assert(!chip.envelope3());
+            chip.advance(1);
+            assert(chip.envelope3()==1);
+        }
+    }
     // Changing gate one clock after the rate match leaves the
     // increment in flight. Changing it on the match reverses it.
     for (unsigned extra:{0u,1u}) {

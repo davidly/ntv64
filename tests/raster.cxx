@@ -947,6 +947,34 @@ static void unstableOpcodes() {
 }
 
 static void timerInterrupts() {
+    // A CIA2 edge on cycle five redirects IRQ. On cycle six the
+    // processor must execute the first instruction at the IRQ vector.
+    bool previous=cia::original;
+    for (unsigned count:{3u,4u}) {
+        prepare();
+        cia::original=true;
+        cpu.fInterruptDisable=false;
+        auto sp=cpu.sp;
+        vic::hiddenRAM[0xfffa]=vic::hiddenRAM[0xfffe]=0;
+        vic::hiddenRAM[0xfffb]=0x30;
+        vic::hiddenRAM[0xffff]=0x40;
+        memory[0x4000]=0xea;
+        cia::chips[0].asserted=true;
+        auto& chip=cia::chips[1];
+        chip.write(13,129);
+        chip.timers[0].control=9;
+        chip.timers[0].stages=3;
+        chip.timers[0].count=count;
+        cpu.emulate(1);
+        assert(cpu.sp==uint8_t(sp-3) && cpu.pc==(count==3 ? 0x3000 : 0x4000));
+        if (count==4) {
+            cpu.emulate(1);
+            assert(cpu.pc==0x4001);
+            cpu.emulate(1);
+            assert(cpu.pc==0x3000 && cpu.sp==uint8_t(sp-6));
+        }
+    }
+    cia::original=previous;
     // CIA2 NMI becomes visible on cycle three of a taken BNE. Only
     // the page-crossing branch polls again before the target opcode.
     bool saved=cia::original;

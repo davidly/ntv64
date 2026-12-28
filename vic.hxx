@@ -400,7 +400,15 @@ struct Pipeline {
             latched=std::min(40,clock-14);
             // VSP: while idle, missed graphics accesses do not advance
             // either the video counter or the matrix line index.
-            if (!display) skipped=latched;
+            if (!display) {
+                skipped=latched;
+                // The idle fetch immediately before a late DMA start
+                // uses a partially decoded address on PAL chips.
+                if (clock>=15 && clock<=54) {
+                    graphics[clock-15]=*source(mos8565 ? 0x3807 : 0x38ff);
+                    fetched=latched;
+                }
+            }
             display=true;
         }
         // BA must be low for three clocks before the VIC owns the bus.
@@ -487,6 +495,12 @@ inline void paint(unsigned line,int limit) {
         // Sprite X comparison starts four dots before the CPU clock
         // used for the DMA fetch. Sprite 3 wraps across the line boundary.
         int pointerTime=(57*8-4+16*i)%504;
+        // On the first line of sprites 3..7 the shifter still holds
+        // idle bus data at the late X compare. R1 also matches $163
+        // one dot late without suppressing the normal sprite row.
+        bool idleRow=i>=3 && next && !(data.visible&mask);
+        if (idleRow && mos6569r1 && target==455) target=456;
+        int arm=idleRow ? 456 : 460;
         int t=first;
         while (t<limit) {
             // PAL dot offsets follow VICE viciisc/vicii-draw-cycle.c.
@@ -494,7 +508,11 @@ inline void paint(unsigned line,int limit) {
             // transfer all three fetched bytes before reopening X compare.
             int slot=(t+504-pointerTime)%504;
             bool halted=slot>=3 && slot<15;
-            if (t==57*8+4) sh.armed=next;
+            if (t==arm) {
+                sh.armed=next;
+                if (idleRow)
+                    sh.bits=0xff00ff|(uint32_t(*source(0x3fff))<<8);
+            }
             if (slot==10) sh.remaining=0;
             if (slot==12) {
                 auto bytes=data.bytes[i];
@@ -509,7 +527,7 @@ inline void paint(unsigned line,int limit) {
             if (!sh.remaining) {
                 int event=limit;
                 if (sh.armed && target>t) event=std::min(event,target);
-                if (t<460) event=std::min(event,460);
+                if (t<arm) event=std::min(event,arm);
                 int reload=(pointerTime+12)%504;
                 if (t<reload) event=std::min(event,reload);
                 t=event;

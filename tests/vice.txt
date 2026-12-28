@@ -1,10 +1,12 @@
 # VICE-testprogs e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-# State, CPU clocks and path relative to checkout. PAL, original CIA.
+# State, CPU clocks and path relative to checkout. PAL, original CIA, optional VIC revision.
 pass 10000000 C64/bankio/bankio.prg
 pass 500000 C64/carts/ef-test/ef_test.crt
 pass 8000000 C64/openio/gauntlet.prg
 pass 100000000 CIA/CIA-AcountsB/cia-b-counts-a.prg
 pass 100000000 CIA/CIA-AcountsB/cmp-b-counts-a-old.prg
+pass 15000000 CIA/cia-timer/cia-timer-alt-oldcias.prg
+pass 15000000 CIA/cia-timer/cia-timer-oldcias.prg
 pass 10000000 CIA/ciavarious/cia1.prg
 pass 10000000 CIA/ciavarious/cia10.prg
 pass 10000000 CIA/ciavarious/cia11.prg
@@ -39,7 +41,10 @@ pass 20000000 CIA/reload0/reload0a.prg
 pass 20000000 CIA/reload0/reload0b.prg
 pass 10000000 CIA/shiftregister/cia-icr-test-continues-old.prg
 pass 10000000 CIA/shiftregister/cia-icr-test-oneshot-old.prg
+pass 15000000 CIA/shiftregister/cia-icr-test2-continues.prg
 pass 10000000 CIA/shiftregister/cia-icr-test2-oneshot.prg
+pass 15000000 CIA/shiftregister/cia-sp-test-continues-old.prg
+pass 15000000 CIA/shiftregister/cia-sp-test-oneshot-old.prg
 pass 100000000 CIA/timerbasics/test.prg
 pass 100000000 CIA/timerbasics/timer.prg
 pass 100000000 CIA/timerbasics/timer_test1.prg
@@ -97,8 +102,17 @@ pass 7000000 REU/ramlink/reuverify512k.prg
 pass 100000000 REU/reutiming/reutiming.prg
 pass 5500000 SID/busvalue/busvalue.prg
 pass 9000000 SID/env_test/env_test_adra_1.prg
+pass 9000000 SID/env_test/env_test_adra_2.prg
 pass 9000000 SID/env_test/env_test_ar_1.prg
+pass 9000000 SID/env_test/env_test_ar_2.prg
+pass 9000000 SID/env_test/env_test_ar_3.prg
 pass 9000000 SID/env_test/env_test_ra_0000.prg
+pass 9000000 SID/env_test/env_test_ra_0100.prg
+pass 9000000 SID/env_test/env_test_ra_ff00.prg
+pass 10000000 VICII/lp-trigger/test2new.prg 8565
+pass 10000000 VICII/spritetrash/spritetrash.prg 6569R1
+pass 10000000 VICII/vsp-tester/vsp-tester.prg
+pass 10000000 VICII/vsp-tester/vsp-tester.prg 8565
 pass 100000000 VICII/colorram/test.prg
 pass 20000000 VICII/lp-trigger/test2.prg
 pass 10000000 VICII/lplatency/lplatency.prg
@@ -194,9 +208,11 @@ pass 15000000 interrupts/branchquirk/branchquirk-nmiold.prg
 pass 15000000 interrupts/branchquirk/branchquirk-old.prg
 pass 10000000 interrupts/cia-int/cia-int-irq.prg
 pass 10000000 interrupts/cia-int/cia-int-nmi.prg
+pass 15000000 interrupts/irq-ackn-bug/cia1.prg
 pass 10000000 interrupts/irq-ackn-bug/cia2.prg
 pass 10000000 interrupts/irq-ackn-bug/irq-ack-vicii.prg
 pass 9000000 interrupts/irqdummy/irqdummy.prg
+pass 15000000 interrupts/irqnmi/irqnmi-old.prg
 pass 7000000 interrupts/irqnoack/ackcia.prg
 pass 7000000 interrupts/irqnoack/ackcia2.prg
 pass 7000000 interrupts/irqnoack/ackcia3.prg

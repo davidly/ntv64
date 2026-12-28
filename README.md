@@ -698,25 +698,30 @@ python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 200 regression cases to pass. The optional `--survey` flag includes
+all 216 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-200 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+216 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
 | --- | ---: | ---: |
 | C64 banking, open I/O and EasyFlash | 3 | 0 |
-| CIA | 42 | 0 |
+| CIA | 47 | 0 |
 | CPU | 25 | 0 |
 | REU | 25 | 0 |
-| SID | 4 | 0 |
-| VIC-II | 24 | 0 |
+| SID | 9 | 0 |
+| VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
-| Interrupts | 10 | 0 |
-| **Total** | **200** | **0** |
+| Interrupts | 12 | 0 |
+| **Total** | **216** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
-budgets. The runner uses PAL 6569 and original CIA timing. It enables the
+budgets. The runner uses original CIA timing and defaults to the PAL 6569.
+An optional final column selects a VIC revision for a particular case.
+The 6569R1 test checks the extra sprite row at X=$163. The 8565 tests
+check light pen timing and the idle fetch just before delayed DMA starts.
+That fetch uses $38FF on the 6569 and $3807 on the modeled 8565.
+The runner enables the
 512 KB expansion only for paths under `REU/`.
 The selection excludes probes requiring other hardware configurations,
 manual inspection or unsupported loaders.
@@ -976,6 +981,21 @@ timing, and the interrupt control register. A separate CIA1 probe uses
 24 one-shot settings and checks the return address saved on IRQ entry
 against x64sc. This distinguishes an interrupt arriving on the last
 clock of an instruction from one the CPU has already sampled.
+
+An NMI arriving before IRQ vector selection can redirect the interrupt
+without another stack frame. In serial output mode, Timer A clocks the
+byte transfer and completion sets bit 3 in the interrupt control register.
+The transmitter buffers one additional byte. In input mode each rising
+CNT edge samples SP, most significant bit first. After eight bits the
+receiver updates SDR and sets interrupt bit 3. Reading SDR leaves the
+interrupt pending until the program reads the interrupt control register.
+
+Set `NTV64_CIA_CABLE=1` to connect CIA1 and CIA2 through a virtual
+user-port cable in either frontend. Configure one CIA for serial output
+and the other for input. Use $DC0C and $DD0C to send and receive.
+The default leaves the chips disconnected. The cable connects the two
+emulated chips only. It does not access host serial devices or model
+electrical contention when both ends drive the pins.
 
 The KERNAL detects PAL at startup and programs CIA1 Timer A to update
 the BASIC jiffy clock. TI measures emulated time. For elapsed host time

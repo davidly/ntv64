@@ -676,8 +676,16 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                     drive::catchUp();
                     ++drive::interrupts;
                 }
+                // Like BRK, IRQ entry can be redirected until vector
+                // selection. Later edges wait for a handler instruction.
+                tick(cycles,5,writes[0]);
+                if (!nmi && cia::chips[1].nmiReady()) {
+                    cia::chips[1].edge=false;
+                    nmi=true;
+                }
                 irq(nmi);
-                tick(cycles,7,writes[0]);
+                tick(cycles,2);
+                if (cia::chips[1].nmiReady()) cia::chips[1].deferNmi=true;
                 continue;
             }
             if ( 0 != g_State )   // grouped into one check rather than 3 every loop

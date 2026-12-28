@@ -419,6 +419,8 @@ static void reset() {
     memory[0x91]=255;
     memory[0xdc01]=255; // no physical keys held during ROM keyboard scan
     cia::mainsPhase=0;
+    const char *cable=std::getenv("NTV64_CIA_CABLE");
+    cia::serialCable=cable && !strcmp(cable,"1");
     for (auto& chip:cia::chips) chip={};
     const char *ciaModel=std::getenv("NTV64_CIA");
     cia::original=ciaModel && !strcmp(ciaModel,"6526");

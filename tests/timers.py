@@ -1,4 +1,5 @@
 """Execute native CIA probes with the KERNAL banked out."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -72,3 +73,34 @@ with tempfile.TemporaryDirectory() as tmp:
     values = [int(s) for s in p.stdout.splitlines() if s.strip().isdigit()]
     assert values == [1, 47, 129, 0, 131, 72, 0, 1, 0, 1], (values, p.stdout)
     print('CIA timers passed: countdown, reload, cascade, IRQ and NMI')
+
+    # The virtual user-port cable is optional. Run the same guest with
+    # and without it, using mirrored SDR addresses on both chips.
+    code = bytearray([0x78])
+    store(1, 0x35)
+    for base in (0xdc00, 0xdd00):
+        store(base+13, 127)
+        store(base+14, 0)
+        store(base+15, 0)
+    store(0xdd0c, 0x55)
+    sample(0xdd0d, 3)
+    store(0xdc04, 9)
+    store(0xdc05, 0)
+    store(0xdc0e, 0x51)
+    store(0xdc1c, 0x96)
+    code.extend([0xa2, 48, 0xca, 0xd0, 0xfd])
+    sample(0xdd2c, 0)
+    sample(0xdd0d, 1)
+    sample(0xdd0d, 2)
+    store(0xdc0e, 0)
+    store(1, 0x37)
+    code.append(0x60)
+    path.write_bytes(bytes([0, 0xc0])+code)
+    for linked in (0, 1):
+        p = subprocess.run([root/'ntv64', path], text=True, capture_output=True,
+                           env=dict(os.environ, NTV64_CIA_CABLE=str(linked)),
+                           input='for i=49408 to 49410:print peek(i):next\n',
+                           timeout=10, check=True)
+        values = [int(s) for s in p.stdout.splitlines() if s.strip().isdigit()]
+        assert values == ([0x96, 8, 0] if linked else [0x55, 0, 0]), (values, p.stdout)
+    print('CIA serial cable passed with guest SDR and ICR reads')

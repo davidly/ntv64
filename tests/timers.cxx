@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <cassert>
 #include <initializer_list>
 #include "timers.hxx"
@@ -32,8 +33,73 @@ static void clockTests() {
     }
 }
 
+static void serialTests() {
+    bool saved=cia::original;
+    for (bool original : {false,true}) {
+        cia::original=original;
+        cia::Chip c;
+        c.write(12,0x55);
+        c.write(13,0x88);
+        for (unsigned bit=0x80;bit;bit>>=1) {
+            c.serialInput(false,false);
+            c.serialInput(false,0x96&bit);
+            c.serialInput(true,0x96&bit);
+            c.serialInput(true,!(0x96&bit)); // held high, no second edge
+            if (bit!=1) assert(c.read(12)==0x55 && !c.read(13));
+        }
+        assert(c.read(12)==0x96 && !c.irqSampled());
+        c.advance(1);
+        assert(c.irqSampled()!=original);
+        c.advance(1);
+        assert(c.irqSampled() && c.read(13)==0x88 && !c.read(13));
+        assert(c.read(12)==0x96);
+    }
+
+    for (int tx : {0,1}) for (bool linked : {false,true}) {
+        cia::serialCable=linked;
+        auto& out=cia::chips[tx];
+        auto& in=cia::chips[1-tx];
+        out={};
+        in={};
+        out.write(4,5);
+        out.write(5,0);
+        out.write(14,0x51);
+        out.write(12,0x93);
+        cia::advance(15);
+        out.write(12,0x2d);
+        cia::advance(90);
+        assert(in.read(12)==(linked ? 0x93 : 0));
+        assert(in.read(13)==(linked ? 8 : 0));
+        cia::advance(96);
+        assert(in.read(12)==(linked ? 0x2d : 0));
+        assert(in.read(13)==(linked ? 8 : 0));
+    }
+    cia::serialCable=false;
+    cia::original=saved;
+    std::puts("CIA serial input, interrupt timing and bidirectional cable passed");
+}
+
 int main() {
+    serialTests();
     clockTests();
+    // Count serial completions over three byte periods with one
+    // buffered byte. Returning to input mode cancels a transfer.
+    for (bool cancel:{false,true}) {
+        cia::Chip chip;
+        chip.write(4,5);
+        chip.write(5,0);
+        chip.write(14,0x51);
+        chip.write(12,0xa5);
+        chip.advance(12);
+        chip.write(12,0xa5);
+        if (cancel) chip.write(14,1);
+        int completed=0;
+        for (int i=0;i<288;++i) {
+            chip.advance(1);
+            if (chip.read(13)&8) ++completed;
+        }
+        assert(completed==(cancel ? 0 : 2));
+    }
     // PAL register sweeps for both interrupt delays. Sample each offset in a separate run
     // because reading the interrupt control register clears the flags.
     for (bool original : {false,true}) for (int timer=0;timer<2;++timer) for (int force : {0,16})

@@ -38,7 +38,7 @@ def main():
     if args.coverage and os.name == 'nt':
         parser.error('Use a Clang build on macOS or Linux for coverage.')
     env = dict(os.environ, NTV64_MUTE='1', NTV64_REU='0', NTV64_1541='0',
-               NTV64_CIA='6526', NTV64_VIC='6569')
+               NTV64_CIA='6526', NTV64_CIA_CABLE='0', NTV64_VIC='6569')
     passed = failures = known = 0
     with tempfile.TemporaryDirectory() as tmp:
         flags = ()
@@ -51,22 +51,26 @@ def main():
         for line in cases:
             if not line or line.startswith('#'):
                 continue
-            status, cycles, name = line.split()
+            status, cycles, name, *revision = line.split()
+            model = revision[0] if revision else '6569'
+            if len(revision)>1 or model not in ('6569', '6569R1', '8565'):
+                raise ValueError(line)
+            case = f'{name} ({model})' if revision else name
             if status == 'open' and not args.survey:
                 continue
             path = (args.suite/name).resolve(strict=True)
             env['NTV64_REU'] = '512' if name.startswith('REU/') else '0'
-            p = subprocess.run([exe, path, cycles], cwd=tmp, env=env, timeout=60,
+            p = subprocess.run([exe, path, cycles], cwd=tmp, env=dict(env, NTV64_VIC=model), timeout=60,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if p.returncode == 0:
                 passed += 1
-                print('PASS', name)
+                print('PASS', case)
             elif status == 'open' and p.returncode == 1:
                 known += 1
-                print('OPEN', name, p.stderr.strip())
+                print('OPEN', case, p.stderr.strip())
             else:
                 failures += 1
-                print('FAIL', name, p.stderr.strip())
+                print('FAIL', case, p.stderr.strip())
         print(f'{passed} passed, {known} known mismatches, {failures} unexpected failures')
         if args.coverage:
             report(exe, Path(tmp), args.coverage)

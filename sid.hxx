@@ -13,7 +13,7 @@ private:
     struct Voice {
         uint32_t phase=0, noise=0x7ffff8;
         unsigned timer=0, divider=0, divisor=1, pending=0;
-        bool rising=false;
+        bool rising=false, gateRise=false;
         uint8_t env=0;
         enum {attack, decay, release} state=release;
 
@@ -21,10 +21,12 @@ private:
             static constexpr unsigned periods[]={
                 9,32,63,95,149,220,267,313,392,977,1954,3126,3907,11720,19532,31251
             };
-            int rate=state==attack ? r[5]>>4 : (state==decay ? r[5]&15 : r[6]&15);
+            // A rising gate selects decay for one clock before attack.
+            int rate=gateRise ? r[5]&15 : state==attack ? r[5]>>4 : (state==decay ? r[5]&15 : r[6]&15);
             // A rate match starts a four-clock pipeline. The direction
             // latches one clock later, so a falling gate can still reverse
             // the step. Divided decay/release adds a clock before this.
+            gateRise=false;
             if (pending==4) rising=state==attack;
             if (pending && !--pending) {
                 if (rising) {
@@ -41,7 +43,12 @@ private:
                     case 6: divisor=30; break;
                 }
             }
-            if (++timer<periods[rate]) return;
+            // Missing a comparison delays the next step until the
+            // 15-bit rate counter wraps through its 32767 states.
+            if (++timer!=periods[rate]) {
+                if (timer==32767) timer=0;
+                return;
+            }
             timer=0;
             if (state==attack) {
                 pending=4;
@@ -92,6 +99,7 @@ public:
         if (address<21 && address%7==4) {
             Voice& v=voice[address/7];
             if ((value^reg[address])&1) {
+                v.gateRise=value&1;
                 v.state=(value&1)?Voice::attack:Voice::release;
                 // A rising gate at a rate match can unfreeze zero.
                 if ((value&1) && !v.timer && !v.env) v.pending=4;
