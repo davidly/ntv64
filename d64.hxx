@@ -246,6 +246,11 @@ private:
         return 0;
     }
 public:
+    unsigned sectorError(unsigned t,unsigned s) const {
+        if (!block(t,s)) return 1;
+        size_t count=start[tracks+1];
+        return image.size()==257*count ? image[256*count+start[t]+s] : 1;
+    }
     unsigned trackCount() const { return tracks; }
     bool standard() const { return tracks==35; }
     const uint8_t *rawImage() const { return image.data(); }

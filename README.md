@@ -129,7 +129,7 @@ line pointers or uses string space, so VERIFY can report differences
 even on an unchanged disk.
 
 Standard 35-track images and 40/42-track extensions are accepted with
-or without appended error bytes. Error bytes are ignored. Free space
+or without appended error bytes. The host loader ignores error bytes. Free space
 uses the standard 35-track allocation map. The loader follows closed
 PRG files through the standard KERNAL LOAD vector.
 
@@ -209,7 +209,16 @@ timing. Uploaded drive code keeps its normal timing.
 
 Uploaded loaders can step out to tracks 40 or 42 on extended D64s.
 These images are write protected. The stock DOS still uses its standard
-35-track allocation map. Appended error bytes are accepted and ignored.
+35-track allocation map. In 1541 mode D64 error bytes 2, 3, 4, 5, 9 and 11 affect the
+encoded sync marks, headers or data. DOS reports errors 20, 21, 22, 23,
+27 and 29 respectively. Other error bytes are ignored. On writable
+35-track images the drive can write temporary raw data to tracks 36–42.
+These tracks are discarded when changing disks or closing the emulator.
+
+Head settling is approximate. Rapid phase changes can miss steps. The
+monitor models disk removal and insertion with three 160 ms intervals
+on the write-protect sensor. The monitor still requires a stopped motor
+before exchanging disks.
 The drive tests upload a small reader through the DOS command channel
 and verify raw GCR bytes on the last track of each geometry.
 
@@ -217,7 +226,7 @@ The drive accepts standard sector writes on 35-track images. When the write gate
 ntv64 decodes the GCR data, checks its checksum and publishes that sector
 to the save copy. A stale or failed host write switches the drive to
 write protection. A multi-sector save can be incomplete if interrupted.
-Formatting, D64 custom layouts, error simulation and weak bits are
+Formatting, persistent custom layouts and weak bits are
 unsupported. See the [1541 service manual](https://www.devili.iki.fi/Computers/Commodore/C1541/Service_Manual/Page_09.html)
 and [VICE drive memory mapping](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/drive/iec/memiec.c).
 
@@ -717,15 +726,16 @@ run the following from the ntv64 root.
 ```sh
 git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
 git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test
+git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test drive
 python3 tests/vice.py ../VICE-testprogs
+python3 tests/vice.py ../VICE-testprogs --drive-only
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 221 regression cases to pass. The optional `--survey` flag includes
+all 262 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-221 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+262 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
@@ -738,12 +748,22 @@ completion and verifies the screen text against a stored digest.
 | VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
 | Interrupts | 12 | 0 |
-| 1541 G64 scans, speed and track alignment | 5 | 0 |
-| **Total** | **221** | **0** |
+| 1541 G64 scans, speed and track alignment | 10 | 0 |
+| 1541 D64 scans, defaults, disk ID, speed, skew, VIA and mechanics | 36 | 0 |
+| **Total** | **262** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
 An optional final column selects a VIC revision for a particular case.
+A disk path ending in `#NAME` loads that program through device 8. The
+drive subset runs 19 VIA programs individually and six speed tests per
+disk format. The plotters run continuously, so the runner checks for
+at least 12 centered bitmap samples after calibration. RPM3 writes to
+track 36. The harness supplies volatile storage for that missing track
+on the read-only G64 fixture. No changes are written to the fixture.
+The disk-change diagnostic keeps the motor on, so the test exchanges
+media directly at the drive and checks the five sensor states printed
+by POLLWP. The inertia diagnostic checks rapid and normal stepping.
 The 6569R1 test checks the extra sprite row at X=$163. The 8565 tests
 check light pen timing and the idle fetch just before delayed DMA starts.
 That fetch uses $38FF on the 6569 and $3807 on the modeled 8565.

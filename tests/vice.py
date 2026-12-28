@@ -31,6 +31,7 @@ def report(exe, folder, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', type=Path)
+    parser.add_argument('--drive-only', action='store_true', help='run only 1541 disk tests')
     parser.add_argument('--survey', action='store_true', help='also run known failing probes')
     parser.add_argument('--model', type=Path, help='optional ternary.c64 gen.crt')
     parser.add_argument('--coverage', type=Path, help='write LLVM line coverage and HTML (Clang)')
@@ -52,15 +53,26 @@ def main():
             if not line or line.startswith('#'):
                 continue
             status, cycles, name, *revision = line.split()
+            if args.drive_only and not name.startswith('drive/'):
+                continue
             model = revision[0] if revision else '6569'
             if len(revision)>1 or model not in ('6569', '6569R1', '8565'):
                 raise ValueError(line)
             case = f'{name} ({model})' if revision else name
             if status == 'open' and not args.survey:
                 continue
-            path = (args.suite/name).resolve(strict=True)
+            image, _, entry = name.partition('#')
+            path = (args.suite/image).resolve(strict=True)
+            if path.suffix.lower() == '.d64':
+                # Keep sidecars and changes out of the upstream test suite.
+                copy = Path(tmp) / f'{passed+failures+known}-{path.name}'
+                copy.write_bytes(path.read_bytes())
+                if entry == 'POLLWP':
+                    (Path(tmp)/'disk2.d64').write_bytes(path.with_name('disk2.d64').read_bytes())
+                path = copy
+            env['NTV64_1541'] = '1' if name.startswith('drive/') else '0'
             env['NTV64_REU'] = '512' if name.startswith('REU/') else '0'
-            p = subprocess.run([exe, path, cycles], cwd=tmp, env=dict(env, NTV64_VIC=model), timeout=60,
+            p = subprocess.run([exe, path, cycles, *([entry] if entry else [])], cwd=tmp, env=dict(env, NTV64_VIC=model), timeout=60,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if p.returncode == 0:
                 passed += 1

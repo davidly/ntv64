@@ -59,6 +59,7 @@ static const char *exchangeDisk(const std::string& path) {
     std::ifstream file(path,std::ios::binary);
     if (ext==".g64") {
         if (!drive::insertG64(file)) return "Cannot mount this G64.";
+        drive::diskChanged();
         disk=D64{};
         return nullptr;
     }
@@ -68,6 +69,7 @@ static const char *exchangeDisk(const std::string& path) {
         return "Cannot mount this D64 or its save copy.";
     disk=std::move(next);
     drive::insert(disk.rawImage(),&disk);
+    drive::diskChanged();
     return nullptr;
 }
 

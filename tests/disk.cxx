@@ -37,6 +37,35 @@ static void checkDrive(const D64& disk) {
 
     assert(drive::tracks[1].size()==7692 && drive::tracks[18].size()==7142);
     assert(drive::tracks[25].size()==6666 && drive::tracks[35].size()==6250);
+    drive::Via via{};
+    via.write(11,128);
+    via.write(4,1);
+    via.write(5,0);
+    via.advance(2);
+    assert(via.read(4,0,0)==0 && !(via.read(0,0,255)&128));
+    via.advance(1);
+    assert((via.read(13,0,0)&64) && via.read(4,0,0)==255);
+    via.advance(1);
+    assert(via.read(4,0,0)==1 && (via.read(0,0,0)&128));
+    via.advance(5);
+    assert(!(via.read(13,0,0)&64) && via.read(4,0,0)==255);
+    via.write(11,192);
+    via.write(5,0);
+    via.advance(9);
+    assert((via.read(0,0,0)&128) && (via.read(13,0,0)&64));
+    via.advance(3);
+    assert(!(via.read(0,0,0)&128));
+    via.write(8,1);
+    via.write(9,0);
+    via.advance(2);
+    assert(via.read(8,0,0)==0);
+    via.advance(1);
+    assert(via.read(13,0,0)&32);
+
+    drive::write(0x1c00,7);
+    assert(drive::halftrack==36);
+    drive::write(0x1c00,0);
+    drive::write(0x1c02,0x6f);
     drive::write(0x1c0c,0xee);
     drive::write(0x1c00,0x44);
     for (int i=0;i<4;++i) drive::advance(28);
@@ -91,7 +120,12 @@ int main(int argc,char **argv) {
     drive::insert(extended.rawImage(),&extended);
     assert(!drive::medium && drive::tracks[42].size()==6250);
     drive::ram[0x500]=77;
-    for (int i=1;i<=48;++i) drive::write(0x1c00,4|(i&3));
+    drive::write(0x1c02,0x6f);
+    auto step=[](int phase) {
+        drive::write(0x1c00,4|(phase&3));
+        for (int i=0;i<100;++i) drive::advance(32);
+    };
+    for (int i=1;i<=48;++i) step(i);
     assert(drive::halftrack==84);
     drive::write(0x1c00,0);
     drive::insert(writable.rawImage(),&writable);
@@ -99,9 +133,11 @@ int main(int argc,char **argv) {
     drive::write(0x1c00,4);
     drive::advance(32);
     assert(!drive::sync && drive::byte==0x55 && drive::tracks[42].empty());
-    for (int i=48;i>0;--i) drive::write(0x1c00,4|((i-1)&3));
+    for (int i=48;i>0;--i) step(i-1);
     drive::advance(32);
-    assert(drive::halftrack==36 && drive::sync);
+    assert(drive::halftrack==36);
+    for (int i=0;i<400 && !drive::sync;++i) drive::advance(32);
+    assert(drive::sync);
     puts("1541 extended-to-standard disk exchange passed");
     drive::mount(writable.rawImage(),dos1541Rom,&writable);
     auto originalTrack=drive::tracks[18];

@@ -11,23 +11,60 @@ namespace drive {
 struct Via {
     uint8_t r[16]{};
     uint16_t timer[2]{}, latch=0xffff;
-    bool armed[2]{};
+    bool armed[2]{},pb7=true,t2Delay=false,t2Reload=false;
+    unsigned t1Remaining=65537;
     bool irq() const { return r[13]&r[14]&127; }
     void ca1(bool high) { if (high==bool(r[12]&1)) r[13]|=2; }
     void advance(unsigned n,bool holdT1=false) {
-        for (int i=0;i<2;++i) {
-            if ((!i && holdT1) || (i && (r[11]&32))) continue;
-            if (timer[i]<n) {
-                if (armed[i]) r[13]|=64>>i;
-                if (!i && (r[11]&64)) timer[i]+=latch+2;
-                else armed[i]=false;
+        // T1 reloads even in one-shot mode. Only the interrupt and PB7
+        // stop repeating. Count the underflow and reload clocks separately.
+        if (!holdT1 && n) {
+            unsigned clocks=n;
+            if (!t1Remaining) t1Remaining=unsigned(latch)+2;
+            while (clocks>=t1Remaining) {
+                clocks-=t1Remaining;
+                t1Remaining=unsigned(latch)+2;
+                if (armed[0]) {
+                    r[13]|=64;
+                    pb7=!pb7;
+                    armed[0]=(r[11]&64)!=0;
+                }
             }
-            timer[i]-=n;
+            t1Remaining=clocks ? t1Remaining-clocks : 0;
+            // On the timeout clock the counter reads $ffff. The latch
+            // becomes visible on the next clock.
+            timer[0]=clocks ? uint16_t(t1Remaining-1) : 0xffff;
+        }
+        if (!(r[11]&32) && n) {
+            if (t2Delay) { --n; t2Delay=false; }
+            if ((r[11]&28)==16) {
+                // In free-running shift mode T2 reloads the low byte
+                // after each borrow. The high byte counts those borrows.
+                while (n--) {
+                    if (t2Reload) {
+                        timer[1]=(timer[1]&0xff00)|r[8];
+                        t2Reload=false;
+                    } else {
+                        if (!timer[1] && armed[1]) { r[13]|=32; armed[1]=false; }
+                        t2Reload=uint8_t(timer[1])==0;
+                        --timer[1];
+                    }
+                }
+            } else {
+                if (armed[1] && timer[1]<n) {
+                    r[13]|=32;
+                    armed[1]=false;
+                }
+                timer[1]-=n;
+            }
         }
     }
     uint8_t read(unsigned a,uint8_t pa,uint8_t pb) {
         switch (a) {
-        case 0:r[13]&=~16; return (r[0]&r[2])|(pb&~r[2]);
+        case 0:
+            r[13]&=~16;
+            pb=(r[0]&r[2])|(pb&~r[2]);
+            return (r[11]&128) ? (pb&127)|(pb7?128:0) : pb;
         case 1:r[13]&=~2; [[fallthrough]];
         case 15:return (r[1]&r[3])|(pa&~r[3]);
         case 4:case 8:r[13]&=~(a==4?64:32); return timer[a==8];
@@ -49,11 +86,26 @@ struct Via {
         case 5:case 9:{
             int i=a==9;
             timer[i]=(v<<8)|(i?r[8]:uint8_t(latch));
-            if (!i) latch=timer[i];
+            if (!i) {
+                latch=timer[i];
+                t1Remaining=unsigned(latch)+2;
+                pb7=false;
+            } else { t2Delay=true; t2Reload=false; }
             armed[i]=true;
             r[13]&=~(64>>i);
             break;
         }
+        case 11:
+            // The clock source change reaches T2 on the following cycle.
+            if ((r[11]^v)&32) {
+                if (v&32) {
+                    if (t2Delay) t2Delay=false;
+                    else if (!timer[1]-- && armed[1]) { r[13]|=32; armed[1]=false; }
+                }
+                else t2Delay=true;
+            }
+            if ((v&128) && !(r[11]&128)) pb7=true;
+            break;
         case 13:r[13]&=~v; return;
         case 14:if (v&128) r[14]|=v&127; else r[14]&=~v; return;
         }
@@ -74,6 +126,14 @@ struct RawTrack {
 };
 inline std::array<RawTrack,84> rawTracks;
 inline bool rawDisk=false;
+// Outer tracks absent from a disk image can hold volatile raw data.
+// Discard them at every media exchange. G64 stays read-only by default.
+inline bool scratchEnabled=false;
+inline std::array<std::vector<uint8_t>,8> outer;
+inline void resetOuter(bool enabled) {
+    scratchEnabled=enabled;
+    for (auto& t:outer) t.clear();
+}
 inline unsigned spinning=36;
 inline unsigned bitPhase,ones,bitCount;
 inline uint8_t shift;
@@ -81,13 +141,23 @@ inline unsigned lastTrack=35;
 inline unsigned halftrack,position,phase;
 inline bool sync,awaitClock;
 inline D64 *medium=nullptr;
+// A disk edge blocks the write-protect sensor on removal and insertion.
+// Allow time for the drive ROM to sample both edges and the empty slot.
+inline constexpr unsigned sensorInterval=160000;
+inline unsigned changeClocks,settle,stepAge,anchor;
+inline void diskChanged() { changeClocks=3*sensorInterval; }
+inline bool sensorOpen() {
+    if (changeClocks) return changeClocks>sensorInterval && changeClocks<=2*sensorInterval;
+    return medium!=nullptr;
+}
 inline std::vector<uint8_t> output;
 inline unsigned writeStart,writeHead;
 inline bool writing() { return (mechanism.r[12]&0xe0)==0xc0; }
 inline void finishWrite();
 inline bool enabled() { return rom!=nullptr; }
 inline uint8_t lines() {
-    unsigned out=serial.r[0]&serial.r[2];
+    // PB1, PB3 and PB4 are pulled high when configured as inputs.
+    unsigned out=serial.r[0]|(0x1a&~serial.r[2]);
     bool atn=host&8;
     bool data=(host&32)||(out&2)||(atn!=bool(out&16));
     return (atn?128:0)|((host&16)||(out&8)?4:0)|(data?1:0);
@@ -109,9 +179,10 @@ inline uint8_t read(uint16_t a) {
         // During an interrupted ATN setup the talker has not yet
         // asserted CLK. Keep DOS from treating idle CLK as ready.
         bool setup=awaitClock && interrupts && processor.pc>=0xc000;
-        return serial.read(a&15,255,lines()|(setup?4:0));
+        return serial.read(a&15,255,0x1a|lines()|(setup?4:0));
     }
-    case 0x1c00:return mechanism.read(a&15,byte,(sync?0:128)|(medium?16:0));
+    // Undriven stepper, motor, LED and density pins read high.
+    case 0x1c00:return mechanism.read(a&15,byte,(sync?0:128)|(sensorOpen()?16:0)|0x6f);
     default:return a>>8;
     }
 }
@@ -123,10 +194,21 @@ inline void write(uint16_t a,uint8_t v) {
         serial.write(a&15,v);
         break;
     case 0x1c00:
-        if (!(a&15) && (v&4)) {
+        // The ROM initializes the output latch before enabling the pins.
+        if (!(a&15) && (v&4) && (mechanism.r[2]&7)==7) {
+            if (!stepAge) anchor=halftrack;
+            unsigned previous=halftrack;
             unsigned step=(v-mechanism.r[0])&3;
-            if (step==1 && halftrack<(rawDisk?85:2*lastTrack)) ++halftrack;
+            if (step==1 && halftrack<(rawDisk?85:84)) ++halftrack;
             if (step==3 && halftrack>2) --halftrack;
+            if (previous!=halftrack) {
+                // Approximate inertia. A complete electrical cycle with
+                // less than 1 ms between phases can leave the rotor in
+                // its original detent. Allow 3 ms to settle per step.
+                stepAge=1000;
+                settle=std::min(16000u,settle+3000);
+                if (anchor+4==halftrack || anchor==halftrack+4) halftrack=anchor;
+            }
         }
         bool before=writing();
         mechanism.write(a&15,v);
@@ -197,6 +279,7 @@ inline void insert(const uint8_t *image,D64 *target) {
     // no single standard allocation map, so report write protection.
     sync=false;
     byte=0;
+    resetOuter(target && target->standard());
     rawDisk=false;
     lastTrack=target ? target->trackCount() : 35;
     medium=target && target->standard() ? target : nullptr;
@@ -211,11 +294,20 @@ inline void insert(const uint8_t *image,D64 *target) {
         int length=t<=17?7692:t<=24?7142:t<=30?6666:6250;
         for (int s=0;s<count;++s,image+=256) {
             uint8_t h[]={8,uint8_t(t^s^id1^id2),uint8_t(s),uint8_t(t),id2,id1,15,15};
-            track.insert(track.end(),5,255);
+            // Encode recorded read errors in the actual bitstream. The
+            // 1541 ROM handles retries and chooses the reported DOS code.
+            unsigned error=target ? target->sectorError(t,s) : 1;
+            if (error==2) h[0]=0xff;
+            if (error==9) h[1]^=0xff;
+            if (error==11) { h[5]^=0xff; h[1]^=0xff; }
+            uint8_t mark=error==3 ? 0x55 : 0xff;
+            track.insert(track.end(),5,mark);
             encode(track,h,8);
             track.insert(track.end(),9,0x55);
-            track.insert(track.end(),5,255);
+            track.insert(track.end(),5,mark);
             uint8_t block[260]={7};
+            if (error==4) block[0]=0;
+            if (error==5) block[257]=0xff;
             for (int i=0;i<256;++i) {
                 block[i+1]=image[i];
                 block[257]^=image[i];
@@ -259,6 +351,7 @@ inline bool insertG64(std::istream& file) {
         }
     }
     rawTracks=std::move(next);
+    resetOuter(false);
     rawDisk=true;
     spinning=36;
     medium=nullptr;
@@ -274,6 +367,7 @@ inline void powerOn(const uint8_t *firmware) {
     serial={}; mechanism={}; processor={};
     std::fill_n(ram,2048,0);
     spinning=halftrack=36;
+    stepAge=settle=changeClocks=0;
     position=phase=host=byte=0;
     sync=awaitClock=false;
     interrupts=0;
@@ -307,7 +401,7 @@ inline void readRaw(unsigned clocks) {
         spinning=halftrack;
     }
     auto& t=rawTracks[spinning-2];
-    if (blank) {
+    if (blank || settle) {
         sync=false;
         byte=shift=bitCount=ones=0;
         if (t.data.empty()) return;
@@ -320,7 +414,7 @@ inline void readRaw(unsigned clocks) {
         unsigned period=16-zone;
         if (bitPhase<period) return;
         bitPhase-=period;
-        if (blank) { ++position; continue; }
+        if (blank || settle) { ++position; continue; }
         unsigned bit=(t.data[i]>>(7-position%8))&1;
         ++position;
         ones=bit?std::min(10u,ones+1):0;
@@ -340,15 +434,21 @@ inline void advance(unsigned n) {
     // interval for the ROM listener. Uploaded loaders keep real time.
     serial.advance(n,interrupts && processor.pc>=0xc000 && !(serial.r[11]&64));
     mechanism.advance(n);
+    stepAge-=std::min(n,stepAge);
+    settle-=std::min(n,settle);
+    changeClocks-=std::min(n,changeClocks);
     unsigned port=mechanism.r[0];
     if (!(port&4)) { sync=false; return; }
-    if (rawDisk) { readRaw(n); return; }
+    bool scratch=scratchEnabled && halftrack>=72 && !(halftrack&1) &&
+                 (rawDisk ? rawTracks[halftrack-2].data.empty() : halftrack>2*lastTrack);
+    if (rawDisk && !scratch) { readRaw(n); return; }
     // Density select sets 32, 30, 28 or 26 drive clocks per byte.
-    unsigned period=32-2*((port>>5)&3);
+    unsigned period=scratch?32:32-2*((port>>5)&3);
     phase+=n;
     if (phase<period) return;
     phase-=period;
-    auto& track=tracks[halftrack/2];
+    auto& track=scratch ? outer[halftrack/2-36] : tracks[halftrack/2];
+    if (scratch && track.empty() && writing()) track.resize(6250,0x55);
     // Swapping to a shorter disk leaves the head beyond its data
     // until the drive steps back in. Never reuse the previous disk.
     if (track.empty()) {
@@ -357,11 +457,14 @@ inline void advance(unsigned n) {
         return;
     }
     position=(position+1)%track.size();
+    if (settle && !writing()) { sync=false; byte=0x55; return; }
     byte=track[position];
-    sync=byte==255 && track[position?position-1:track.size()-1]==255;
+    sync=byte==255 && (track[position?position-1:track.size()-1]==255 ||
+                       (scratch && track[(position+1)%track.size()]==255));
     if (writing()) {
         sync=false;
-        if (output.size()<track.size()) output.push_back(mechanism.r[1]);
+        if (scratch) track[position]=mechanism.r[1];
+        else if (output.size()<track.size()) output.push_back(mechanism.r[1]);
     }
     byteReady();
 }

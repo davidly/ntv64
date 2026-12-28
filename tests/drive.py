@@ -37,7 +37,8 @@ def read_outer_track(track, raw=False):
     # at track 18. Select 32 clocks/byte. All sectors carry the same tag.
     payload = bytes([0x78, 0xa9, 0xee, 0x8d, 0x0c, 0x1c, 0xa2, int(2*(track-18))])
     payload += bytes.fromhex(
-        'ad 00 1c 18 69 01 29 03 09 04 8d 00 1c ca d0 f0 '  # step motor
+        'ad 00 1c 18 69 01 29 03 09 04 8d 00 1c '  # step motor
+        'a0 00 88 d0 fd ca d0 eb '  # allow 1.28 ms before changing phase
         '2c 00 1c 30 fb 2c 00 1c 10 fb a2 00 '              # wait for sync to end
         'ad 01 1c 9d 00 06 e8 e0 05 f0 05 b8 50 fe d0 f0 '  # five bytes to $0600
         'ad 00 06 c9 55 d0 dd 58 60')                       # skip sector headers
@@ -116,6 +117,28 @@ def raw_tests(folder):
     print('G64 shifted sectors, half-track, write protection and malformed images passed')
 
 
+def error_tests(folder):
+    # Mark track 17 so the ROM cannot find a neighboring sync/header
+    # during retries. Request a block through the DOS command channel.
+    commands = ('10 open15,8,15:open2,8,2,"#"\n'
+                '20 print#15,"u1:2 0 17 16"\n'
+                '30 input#15,e,e$,t,s:print e;e$;t;s\n'
+                '40 close2:close15\nrun\n')
+    disk = folder / 'errors.d64'
+    for code, status in ((1, 0), (2, 20), (3, 21), (4, 22), (5, 23), (9, 27), (11, 29)):
+        errors = bytearray([1]*683)
+        errors[16*21:17*21] = bytes([code])*21
+        image = blank_disk() + errors
+        disk.write_bytes(image)
+        p = subprocess.run([exe, disk], input=commands, capture_output=True, text=True,
+                           env=dict(os.environ, NTV64_1541='1'), timeout=20, check=True)
+        expected = '0 OK 0 0' if not status else ('29 DISK ID MISMATCH 17 16'
+                    if status == 29 else f'{status} READ ERROR 17 16')
+        assert expected in [' '.join(line.split()) for line in p.stdout.splitlines()], (code, p.stdout)
+        assert disk.read_bytes() == image and not disk.with_suffix('.saves.d64').exists()
+    print('1541 ROM returned DOS errors 20, 21, 22, 23, 27 and 29 for recorded faults')
+
+
 def geometry_tests(folder):
     # First GCR group encodes the data marker $07, track, $5a and $42.
     expected = {35: '55 e5 37 e9 d2', 40: '55 e4 97 e9 d2', 42: '55 e5 a7 e9 d2'}
@@ -167,6 +190,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         raw_tests(Path(tmp))
         geometry_tests(Path(tmp))
+        error_tests(Path(tmp))
         directory_tests(Path(tmp))
         original = blank_disk()
         for writer in (0, 1):
