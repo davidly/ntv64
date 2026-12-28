@@ -242,7 +242,8 @@ if __name__ == '__main__':
         platter = Path(tmp) / 'platter.d64'
         platter.write_bytes(blank_disk())
         device('platter', cwd=tmp)
-        assert platter.read_bytes() == blank_disk()
+        for image in ('platter.d64', 'swapA.d64', 'swapB.d64'):
+            assert (Path(tmp) / image).read_bytes() == blank_disk()
         format_tests(Path(tmp))
         loader_tests(Path(tmp))
         raw_tests(Path(tmp))

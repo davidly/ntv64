@@ -60,6 +60,7 @@ def check():
          defines=('MONITOR', 'TEST_KEYBOARD', 'NTV64_NO_FIRMWARE'))
     test('cycles', 'mos6502.cxx', defines=('TEST_6502',))
     test('timers')
+    test('via')
     test('sid')
     test('sprites')
     test('cartridge', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)

@@ -29,6 +29,7 @@ def main():
     run(root / ('monitor/monitor.exe' if windows else 'monitor/monitor'), '--smoke')
     for name in ('raster', 'timers', 'banking', 'drive', 'keyboard'):
         script(f'tests/{name}.py')
+    device('via')
     device('sid')
     script('test-sound.py')
 

@@ -11,10 +11,10 @@ public:
 private:
     uint8_t reg[25]={};
     struct Voice {
-        uint32_t phase=0x555555, noise=0x7ffff8;
+        uint32_t phase=0x555555, noise=0x7ffffe;
         unsigned timer=0, divider=0, divisor=1, pending=0;
         unsigned hold=0, held=0, resetNoise=0;
-        static constexpr int taps[]={22,20,16,13,11,7,4,2};
+        static constexpr int taps[]={20,18,14,11,9,5,2,0};
         bool frozen=true, rising=false, gateRise=false;
         uint8_t env=0;
         enum {attack, decay, release} state=release;
@@ -171,7 +171,7 @@ public:
                 int bits=v.wave(r,voice[(i+2)%3].phase);
                 if ((control&32) && !(bits&0x800)) v.phase&=0x7fffff;
                 // Low waveform lines also discharge the connected noise taps.
-                if ((control&128) && !(control&8))
+                if (control&128)
                     for (int j=0;j<8;++j)
                         if (!(bits&(0x800>>j))) v.noise&=~(1u<<Voice::taps[j]);
             }

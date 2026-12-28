@@ -8,7 +8,7 @@ static void advance(Mos6581& sid,int n) {
 
 // Compare low and high pass response with the same pulse train, well
 // above and below its fundamental. Measure energy after filter settling.
-static double energy(int mode,int cutoff,int resonance=0,int route=4) {
+static double energy(int mode,int cutoff,int resonance=0,int route=4,bool fundamental=false) {
     Mos6581 sid;
     sid.write(15,32);
     sid.write(17,8);
@@ -18,12 +18,17 @@ static double energy(int mode,int cutoff,int resonance=0,int route=4) {
     sid.write(23,(resonance<<4)|route);
     sid.write(24,mode|15);
     advance(sid,2400);
-    double sum=0;
+    double sum=0, real=0, imag=0;
+    const double step=2*3.141592653589793*Mos6581::clockHz/(2048.*Mos6581::sampleHz);
     for (int i=0;i<4800;++i) {
         double sample=sid.sample();
         sum+=sample*sample;
+        if (fundamental) {
+            real+=sample*std::cos(i*step);
+            imag+=sample*std::sin(i*step);
+        }
     }
-    return sum;
+    return fundamental ? std::hypot(real,imag) : sum;
 }
 
 int main() {
@@ -140,7 +145,15 @@ int main() {
     noise.write(18,8);
     noise.advance(65536);
     noise.write(18,0x80);
-    assert(noise.oscillator3()==255);
+    assert(noise.oscillator3()==254);
+    // After a long TEST, each falling edge shifts in the complement
+    // of bit 17. The first eight zeros reach output taps 0, 2 and 5.
+    for (int expected:{254,252,252,252,248,248,248}) {
+        noise.write(18,0x88);
+        noise.advance(6);
+        noise.write(18,0x80);
+        assert(noise.oscillator3()==expected);
+    }
 
     // Voice 3 off suppresses only the dry signal.
     assert(energy(0,64,0,0)>0);
@@ -152,5 +165,12 @@ int main() {
     assert(energy(16,200)>10*energy(16,8));
     assert(energy(64,8)>10*energy(64,200));
     assert(energy(32,50)>energy(32,8));
+    // Measure only the pulse fundamental. In the state-variable
+    // filter the HP/LP amplitude ratio approaches (f/fc)^2.
+    for (int cutoff:{35,50,70}) {
+        double hz=30+12000*std::pow(8.*cutoff/2047,2);
+        double ratio=energy(64,cutoff,0,4,true)/energy(16,cutoff,0,4,true);
+        assert(std::abs(ratio*std::pow(hz*2048/Mos6581::clockHz,2)-1)<0.03);
+    }
     puts("SID passed: ADSR, sync, ring modulation and filter routing");
 }

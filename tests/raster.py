@@ -99,6 +99,41 @@ sprite_frames = {
         0xfd8917190d0f4710, 0xb07308dc23b70326, 0xb07308dc23b70326, 0xb07308dc23b70326),
 }
 
+fld_frames = {
+    1: 0x889a7d6625c7d861,
+    16: 0xc81d9f9d81164915,
+    2: 0x64350c1f14683401,
+    3: 0x310624a882da8c0d,
+    31: 0x827f46ca25621475,
+    48: 0x2f173ed96f315fd5,
+    64: 0x85a48e453ba9eb35,
+    7: 0xb5539b87b946d2a5,
+    8: 0x38beaabeea34a2a5,
+    9: 0x1bc9bf0bd9a18431,
+}
+mode_frames = {
+    (0x7b, 21): 0xc50b49bd38739db1,
+    (0x7b, 25): 0xcb9527f9a420a24,
+    (0x7b, 31): 0xbaa97ed7bb7ed0ba,
+    (0x7b, 40): 0x1d7d2da7e57262d2,
+    (0x7b, 48): 0x6dda6f32b8a9c3a0,
+    (0x1b, 21): 0xfa731189b3d325f8,
+    (0x1b, 25): 0xa9ee7a52e2681bd,
+    (0x1b, 31): 0x282d4520661e63b7,
+    (0x1b, 40): 0x45077b75edc2f989,
+    (0x1b, 48): 0x7746b10c6c26a477,
+    (0x3f, 21): 0x450b20349f73bdb5,
+    (0x3f, 25): 0x450b20349f73bdb5,
+    (0x3f, 31): 0x450b20349f73bdb5,
+    (0x3f, 40): 0x450b20349f73bdb5,
+    (0x3f, 48): 0x450b20349f73bdb5,
+    (0x5b, 21): 0x8430e2c17f5faac4,
+    (0x5b, 25): 0xb660aa68236e9675,
+    (0x5b, 31): 0x8b1724380ce3b997,
+    (0x5b, 40): 0x940b89ae2302b1a1,
+    (0x5b, 48): 0x5601936e40d0218f,
+}
+
 script('build-roms.py')
 with workspace() as tmp:
     games = tmp / 'games'
@@ -109,6 +144,14 @@ with workspace() as tmp:
         script(generator, cwd=tmp)
     build = runpy.run_path(str(games / 'dma.py'))['build']
     with (games / 'rmw.txt').open('w') as manifest:
+        for lines, expected in fld_frames.items():
+            name = f'fld{lines}'
+            build(name, fld=lines)
+            print(f'games/{name}.prg {expected:x}', file=manifest)
+        for (mode, clock), expected in mode_frames.items():
+            name = f'mode{mode}_{clock}'
+            build(name, mode=mode, clock=clock)
+            print(f'games/{name}.prg {expected:x}', file=manifest)
         for (mask, opcode), hashes in captures.items():
             assert len(hashes) == len(clocks)
             for clock, expected in zip(clocks, hashes):

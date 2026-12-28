@@ -664,6 +664,15 @@ inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
             // four dots earlier than the border color.
             beforeAccess(elapsed-1,5);
         } else beforeAccess(elapsed,1);
+    } else if (address==0xd011 && !mos8565 && (memory[address]&~value&0x60)) {
+        // On PAL 6569, BMM and ECM rising edges reach the pixel
+        // decoder two dots before falling edges. Switching between
+        // them briefly selects the invalid combined mode.
+        beforeAccess(elapsed);
+        auto old=memory[address];
+        memory[address]=value|(old&0x60);
+        beforeAccess(elapsed,2);
+        memory[address]=old;
     } else if (address==0xd016) {
         // Preserve the existing CSEL and mode comparisons. XSCROLL
         // reaches the graphics sequencer four dots into the store.

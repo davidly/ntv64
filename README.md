@@ -750,16 +750,16 @@ run the following from the ntv64 root.
 ```sh
 git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
 git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test SID/envelope SID/osc3-wave0 SID/oscinit SID/osc_topbit SID/resid-test SID/ringmod drive
+git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test SID/envelope SID/osc3-wave0 SID/oscinit SID/osc_topbit SID/resid-test SID/noiselfsrinit SID/ringmod drive
 python3 tests/vice.py ../VICE-testprogs
 python3 tests/vice.py ../VICE-testprogs --drive-only
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 367 regression cases to pass. The optional `--survey` flag includes
+all 590 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-367 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+590 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
@@ -768,14 +768,15 @@ completion and verifies the screen text against a stored digest.
 | CIA | 127 | 0 |
 | CPU | 25 | 0 |
 | REU | 25 | 0 |
-| SID | 25 | 0 |
+| SID | 28 | 0 |
 | VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
 | Interrupts | 12 | 0 |
+| 1541 PC64 CPU programs | 220 | 0 |
 | 1541 G64 scans, speed and track alignment | 10 | 0 |
 | 1541 D64 scans, defaults, disk ID, speed, skew, VIA and mechanics | 36 | 0 |
 | 1541 open bus, interrupts, self-test, IEC timing, format, write protection and sustained reads | 9 | 0 |
-| **Total** | **367** | **0** |
+| **Total** | **590** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
@@ -783,6 +784,14 @@ An optional final column selects a VIC revision or the newer 6526A CIA.
 The CIA cases include both interrupt delays, serial transfers and direction
 changes on both chips, and PAL time-of-day divider and alarm tests. The
 4485-specific serial variant and interactive port tests are excluded.
+The `--drive-only` subset includes 55 disk cases and 220 CPU programs.
+Use `--drive-cpu-only` to run just the standalone PC64 programs directly
+on the drive processor in RAM. These check the result bytes and return
+to the harness. BRK and indirect JMP lack standalone PRGs in this set.
+The local VIA tests also cover timer reload, interrupt acknowledgement
+and PHI2 shift output on both chips. External and timer-driven shift
+modes remain untested.
+
 A disk path ending in `#NAME` loads that program through device 8. The
 drive subset runs 19 VIA programs individually and six speed tests per
 disk format. The plotters run continuously, so the runner checks for
@@ -1136,6 +1145,13 @@ at a time and reset to exit.
 ./monitor/monitor games/vsp.prg
 ./monitor/monitor games/fli.prg
 ```
+
+The Python raster tests compare 10 flexible line distance programs
+(1 to 64 delayed lines) and 20 mid-line $D011 changes against PAL
+6569R3 captures from x64sc 3.9. The latter switch from bitmap to text,
+extended color, an invalid mode or another scroll position and restore
+the original mode one line later. The sprite crunch tests exercise
+all eight sprite slots before, on and after the critical cycle.
 
 The Python raster tests also generate 112 temporary programs that use
 INC or DEC on $D011. They vary the instruction timing and enable zero,

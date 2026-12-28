@@ -15,7 +15,40 @@ static std::string screen(int row,int length) {
     return text;
 }
 
+// Run a PC64 drive PRG as a subroutine on the actual device 8 CPU.
+// A JAM immediately after JSR is the return trap. Reject jams elsewhere,
+// a damaged stack, or a missing result even if execution stops.
+static int driveCpu(const char *path,unsigned budget) {
+    drive::powerOn(dos1541Rom);
+    std::ifstream in(path,std::ios::binary);
+    if (in.get()!=0 || in.get()!=3) return 2;
+    auto ram=drive::ram;
+    in.read(reinterpret_cast<char*>(ram+0x300),sizeof(drive::ram)-0x300);
+    if (!in.gcount() || in.peek()!=EOF) return 2;
+    auto& chip=drive::processor;
+    chip.pc=0x200;
+    // Leave room above the caller. SHS uses $05ff for both its operand
+    // and the last byte of its saved stack page.
+    chip.sp=0xef;
+    ram[0x200]=0x20; ram[0x201]=0; ram[0x202]=3; ram[0x203]=2;
+    ram[0x14]=0x80;
+    drive::running=true;
+    unsigned cycles=0;
+    while (!chip.jammed && cycles<budget) {
+        auto ran=chip.emulate(50000);
+        if (!ran) break;
+        cycles+=unsigned(ran);
+    }
+    drive::running=false;
+    if (chip.jammed && chip.pc==0x203 && chip.sp==0xef && ram[0x14]<128) return 0;
+    fprintf(stderr,"Drive PC $%04x SP $%02x result $%02x detail $%02x after %u clocks\n",
+            chip.pc,chip.sp,ram[0x14],ram[0x15],cycles);
+    return chip.jammed ? 1 : 2;
+}
+
 int main(int argc,char **argv) {
+    if (argc==4 && !strcmp(argv[3],"--drive-cpu"))
+        return driveCpu(argv[1],unsigned(std::strtoul(argv[2],nullptr,10)));
     if (argc!=3 && argc!=4) return 2;
     vic::capture=true;
     reset();

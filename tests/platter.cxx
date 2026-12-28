@@ -4,10 +4,10 @@
 
 uint8_t memory[65536];
 
-static D64 mountDisk() {
+static D64 mountDisk(const char *path="platter.d64") {
     D64 disk;
-    std::ifstream file("platter.d64",std::ios::binary);
-    assert(disk.mountFile(file,"platter.d64"));
+    std::ifstream file(path,std::ios::binary);
+    assert(disk.mountFile(file,path));
     return disk;
 }
 
@@ -44,6 +44,29 @@ static void rawTiming() {
 int main() {
     using namespace drive;
     rawTiming();
+    // Alternate two independent save overlays and reopen each from
+    // disk before checking the previous generation, including the last.
+    const char *paths[]={"swapA.d64","swapB.d64"};
+    for (auto path:paths) std::filesystem::copy_file("platter.d64",path);
+    std::vector<uint8_t> expected[2];
+    ram[0x300]=0xa5;
+    D64 medium;
+    for (int i=0;i<34;++i) {
+        int slot=i%2;
+        medium=mountDisk(paths[slot]);
+        insert(medium.rawImage(),&medium);
+        assert(ram[0x300]==0xa5);
+        std::vector<uint8_t> data;
+        if (i>=2) {
+            assert(medium.load("SLOT",data)==0);
+            assert(data==expected[slot]);
+        }
+        if (i<32) {
+            expected[slot].assign(253+i%5,i);
+            assert(medium.save(i<2 ? "SLOT" : "@0:SLOT",expected[slot])==0);
+        }
+    }
+    puts("1541 disk exchanges and 32 independent overlay saves passed");
     auto disk=mountDisk();
     insert(disk.rawImage(),&disk);
     auto stale=mountDisk();

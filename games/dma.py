@@ -2,7 +2,7 @@
 from pathlib import Path
 
 
-def build(name, shift=None, rmw=None, mask=0, animate=False, change=None):
+def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0, mode=0, clock=31):
     """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
     code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
 
@@ -43,6 +43,10 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None):
     branch(loop)
     emit('ad 00 dd 29 fc 09 02 8d 00 dd')  # VIC bank 1
     store(0x16,8)
+    if mode:
+        for reg, color in enumerate((6,14,2,5)):
+            store(0x21+reg,color)
+        emit("a2 27 a9 07 9d 00 d8 ca 10 fa")
     if change:
         reg, clock = change
         for i in range(2):
@@ -81,7 +85,21 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None):
         code.extend([0x4c,wait&255,0xc2])
 
     # Arrive on line 50 after cycle 18.
-    if change:
+    if fld:
+        # Postpone the next bad line (59) one row at a time, starting
+        # at clock 56 on line 58. The first fetch stole 43 clocks.
+        delay(8*63-18-43+56-6)
+        for n in range(fld):
+            if n:
+                delay(63-6)
+            store(0x11,0x38+((4+n)&7))
+    elif mode:
+        # Change bitmap mode on line 52 and restore it one line later.
+        delay(2*63-18-43+clock-6)
+        store(0x11,mode)
+        delay(63-6)
+        store(0x11,0x3b)
+    elif change:
         # Target line 61 after two bad lines and two sprite DMA slots.
         store(0x15,3)
         delay(11*63-18-86-7+clock-12)

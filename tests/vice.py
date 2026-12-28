@@ -31,7 +31,8 @@ def report(exe, folder, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', type=Path)
-    parser.add_argument('--drive-only', action='store_true', help='run only 1541 disk tests')
+    parser.add_argument('--drive-only', action='store_true', help='run only 1541 tests')
+    parser.add_argument('--drive-cpu-only', action='store_true', help='run only 1541 CPU tests')
     parser.add_argument('--survey', action='store_true', help='also run known failing probes')
     parser.add_argument('--model', type=Path, help='optional ternary.c64 gen.crt')
     parser.add_argument('--coverage', type=Path, help='write LLVM line coverage and HTML (Clang)')
@@ -53,6 +54,9 @@ def main():
             if not line or line.startswith('#'):
                 continue
             status, cycles, name, *revision = line.split()
+            drive_cpu = name.startswith('drive/1541-testsuite/tests/')
+            if args.drive_cpu_only and not drive_cpu:
+                continue
             if args.drive_only and not name.startswith('drive/'):
                 continue
             new_cia = revision == ['6526A']
@@ -65,7 +69,9 @@ def main():
                 continue
             image, _, entry = name.partition('#')
             path = (args.suite/image).resolve(strict=True)
-            if image.startswith('drive/') and path.suffix.lower() == '.prg':
+            if drive_cpu:
+                entry = '--drive-cpu'
+            elif image.startswith('drive/') and path.suffix.lower() == '.prg':
                 # Start the second CPU before injecting a standalone PRG.
                 disk = Path(tmp) / 'fixture.d64'
                 disk.write_bytes((args.suite/'drive/defaults/defaults.d64').read_bytes())

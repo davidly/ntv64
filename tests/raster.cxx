@@ -115,7 +115,9 @@ static void spriteTests() {
 // Prime DEN, the border comparators and the matrix row before positioning
 // a timed CPU probe. The NOP stream leaves the registers unchanged.
 static void position(unsigned line,unsigned clock) {
-    cpu.emulate(line*63);
+    // Run through the wraparound DMA fetches before positioning a
+    // later store. Jumping from clock zero skips slots 3 through 7.
+    cpu.emulate(line*63+(clock>=10 ? 9 : 0));
     vic::phase=line*63+clock;
     cpu.pc=0x2000;
 }
@@ -243,18 +245,18 @@ static void storeAt(unsigned line,unsigned clock,uint16_t address,uint8_t value)
 // The first expanded line normally repeats. Clearing expansion in cycle
 // 14 advances three bytes, cycle 15 crunches to one, and cycle 16 repeats.
 static void spriteFetchTests() {
-    for (int clock=14;clock<=16;++clock) {
+    for (int slot=0;slot<8;++slot) for (int clock=14;clock<=16;++clock) {
         prepare();
         memory[0xd018]=0x12;
         memory[0xd016]=8;
-        memory[0xd000]=80;
-        memory[0xd017]=1;
-        memory[0xd027]=7;
-        memory[0x7f8]=0x30;
+        memory[0xd000+2*slot]=80;
+        memory[0xd017]=1<<slot;
+        memory[0xd027+slot]=7;
+        memory[0x7f8+slot]=0x30;
         memory[0xc00]=0x80;
         memory[0xc01]=0x40;
         memory[0xc03]=0x20;
-        spritesOn(1,99);
+        spritesOn(1<<slot,99);
         storeAt(100,clock,0xd017,0);
         completeFrame();
         int offset=clock==14 ? 2 : clock==15 ? 1 : 0;
@@ -849,8 +851,8 @@ static void demo() {
         ++checked;
     }
     fclose(manifest);
-    assert(checked==112);
-    puts("D011 INC/DEC and sprite DMA passed 112 PAL captures");
+    assert(checked==142);
+    puts("D011 mode changes, FLD, INC/DEC and sprite DMA passed 142 PAL captures");
 
     manifest=fopen("games/sprites.txt","r");
     assert(manifest);

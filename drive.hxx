@@ -14,9 +14,25 @@ struct Via {
     uint16_t timer[2]{}, latch=0xffff;
     bool armed[2]{},pb7=true,t2Delay=false,t2Reload=false;
     unsigned t1Remaining=65537;
+    unsigned shiftClock=0;
+    void accessShift() {
+        r[13]&=~4;
+        // ACR mode 6 shifts SR out using PHI2, MSB first.
+        shiftClock=(r[11]&28)==24 ? 17 : 0;
+    }
     bool irq() const { return r[13]&r[14]&127; }
     void ca1(bool high) { if (high==bool(r[12]&1)) r[13]|=2; }
     void advance(unsigned n,bool holdT1=false) {
+        // The output bit recirculates into bit zero every other
+        // clock. IFR2 is visible one clock after the eighth shift.
+        if (shiftClock) {
+            unsigned steps=std::min(n,shiftClock);
+            while (steps--) {
+                --shiftClock;
+                if (shiftClock&1) r[10]=uint8_t((r[10]<<1)|(r[10]>>7));
+                if (!shiftClock) r[13]|=4;
+            }
+        }
         // T1 reloads even in one-shot mode. Only the interrupt and PB7
         // stop repeating. Count the underflow and reload clocks separately.
         if (!holdT1 && n) {
@@ -72,6 +88,7 @@ struct Via {
         case 5:case 9:return timer[a==9]>>8;
         case 6:return latch;
         case 7:return latch>>8;
+        case 10:accessShift(); return r[10];
         case 13:return r[13]|(irq()?128:0);
         case 14:return r[14]|128;
         default:return r[a];
@@ -96,7 +113,9 @@ struct Via {
             r[13]&=~(64>>i);
             break;
         }
+        case 10:accessShift(); break;
         case 11:
+            if ((r[11]^v)&28) shiftClock=0;
             // The clock source change reaches T2 on the following cycle.
             if ((r[11]^v)&32) {
                 if (v&32) {
