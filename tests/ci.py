@@ -1,12 +1,14 @@
 """Compile both frontends and test devices in an isolated, firmware-free tree."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
-from support import device, frontends, root, run, windows, workspace
+from support import add_jobs, workers, device, frontends, root, run, windows, workspace
 
 
 def copy_sources():
@@ -20,7 +22,7 @@ def copy_sources():
             shutil.copy2(src, dest)
 
 
-def check():
+def check(jobs):
     # Never read local firmware or overwrite a runnable emulator in CI.
     copy_sources()
     Path('roms').mkdir()
@@ -44,10 +46,32 @@ def check():
             path.write_bytes(data)
             print(hashlib.sha256(data).hexdigest(), path.as_posix(), file=manifest)
     tree = Path.cwd()
+    # Generate the synthetic header before any parallel compiler reads it.
+    run(sys.executable, tree / 'build-roms.py', cwd=tree)
+    with workers(jobs) as submit:
+        submit(check_frontends, tree)
+
+        # Resolve every include and source against the isolated tree.
+        def test(name, *extra, **options):
+            submit(device, name, *extra, tree=tree, **options)
+
+        test('keyboard', 'mos6502.cxx', sdl=True,
+             defines=('MONITOR', 'TEST_KEYBOARD', 'NTV64_NO_FIRMWARE'))
+        test('cycles', 'mos6502.cxx', defines=('TEST_6502',))
+        test('timers')
+        test('via')
+        test('sid')
+        test('endurance', 'mos6502.cxx', sdl=True,
+             defines=('MONITOR', 'TEST_ENDURANCE', 'NTV64_NO_FIRMWARE'))
+        test('sprites')
+        test('cartridge', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
+        test('raster', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
+
+
+def check_frontends(tree):
     frontends(tree)
     command = tree / ('ntv64.exe' if windows else 'ntv64')
     run(command, '--help', cwd=tree)
-    os.environ.update(SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     output = subprocess.check_output([command], input='ab42\n', text=True, timeout=10)
     if output != 'AB42\n':
         raise RuntimeError(f'GETIN pipe echo mismatch: {output!r}')
@@ -78,27 +102,15 @@ def check():
                 abs(percent * hz * elapsed / (100 * clocks) - 1) > .01):
             raise RuntimeError(f'Inconsistent benchmark rates: {output!r}')
 
-    # Resolve every include and source against the isolated tree.
-    def test(name, *extra, **options):
-        device(name, *extra, tree=tree, **options)
-
-    test('keyboard', 'mos6502.cxx', sdl=True,
-         defines=('MONITOR', 'TEST_KEYBOARD', 'NTV64_NO_FIRMWARE'))
-    test('cycles', 'mos6502.cxx', defines=('TEST_6502',))
-    test('timers')
-    test('via')
-    test('sid')
-    test('endurance', 'mos6502.cxx', sdl=True,
-         defines=('MONITOR', 'TEST_ENDURANCE', 'NTV64_NO_FIRMWARE'))
-    test('sprites')
-    test('cartridge', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
-    test('raster', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
-
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_jobs(parser)
+    args = parser.parse_args()
+    os.environ.update(SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with workspace() as tmp:
         os.chdir(tmp)
         try:
-            check()
+            check(args.jobs)
         finally:
             os.chdir(root)

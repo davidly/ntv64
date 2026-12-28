@@ -786,7 +786,24 @@ standard library and the project's native build tools.
 | `python tests/regress.py --all` | Firmware-free checks, local ROM suite, games and CPU vectors |
 | `python tests/t2048.py` | Only the T2048 game test |
 
-Use `--ci` alone. It builds in an isolated source copy with blank firmware
+Use `python tests/regress.py --all --jobs 8` to cap parallel work at eight
+jobs, or `-j 1` for serial troubleshooting. The default uses the CPU count
+and about one worker per GiB of physical RAM, capped at 16. Use a smaller
+limit on memory-constrained hosts. Independent builds, devices and games
+can overlap, so output order varies. Each disk scenario keeps its own
+temporary media. The monitor smoke test and recorded sound tests run alone.
+The CPU suite prepares vectors concurrently and checks them in opcode order.
+The individual ci.py, drive.py, extras.py and opcodes.py scripts also accept
+`--jobs`. The worker limit does not constrain internal compiler threads.
+
+For incremental test builds, install ccache and add `--ccache` to the
+regression command. This is opt-in. Keep the local compiler cache private
+because objects may embed firmware. Remote ccache storage is disabled for
+these compilations. Test objects use a reproducible build timestamp.
+Both release frontends still use the normal build scripts.
+The separate `--cache PATH` option selects the CPU vector directory.
+
+Use `--ci` without other suites. It builds in an isolated source copy with blank firmware
 and a tiny 6510 echo routine. It checks GETIN, keyboard and joystick input,
 CPU timing, cartridges and devices. No firmware or binaries are published.
 

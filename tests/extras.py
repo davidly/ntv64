@@ -1,8 +1,9 @@
 """Exercise pinned games and any locally supplied PRGs, disks and cartridges."""
+import argparse
 import os
 import shutil
 
-from support import build, root, run, script, workspace
+from support import add_jobs, workers, build, root, run, script, workspace
 
 games = root / 'games/extras'
 standard = """
@@ -42,6 +43,9 @@ def play(exe, name, *args, drive=False, restore=False):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_jobs(parser)
+    args = parser.parse_args()
     os.environ.pop('NTV64_TEST_RESTORE', None)
     os.environ['NTV64_VIC'] = '6569'
     script('build-roms.py')
@@ -49,30 +53,32 @@ def main():
     with workspace() as tmp:
         exe = build(tmp, 'extras', 'tests/extras.cxx', 'mos6502.cxx',
                     defines=('MONITOR',), sdl=True)
-        for name in standard.split():
-            play(exe, name)
-        for name in ('blackjack', 'briscola', 'unigames', 'motron', 'gladsheim', 'raid'):
-            disk(exe, name)
-        for name in optional.split():
-            if (games / (name + '.prg')).is_file():
-                play(exe, name)
-        for name in ('blackjack', 'briscola', 'unigames', 'motron', 'raid', 'mineshaftgap',
-                     'termwalker', 'soilediron', 'brokenaltars', 'comchinko', 'roguebot',
-                     'trenchangle'):
-            if (games / (name + '.d64')).is_file():
-                disk(exe, name, drive=True)
-        for name in ('stercore_xd', 'death_weapon', 'dead_test'):
-            if (games / (name + '.crt')).is_file():
-                play(exe, name)
+        with workers(args.jobs) as submit:
+            for name in standard.split():
+                submit(play, exe, name)
+            for name in ('blackjack', 'briscola', 'unigames', 'motron', 'gladsheim', 'raid'):
+                submit(disk, exe, name)
+            for name in optional.split():
+                if (games / (name + '.prg')).is_file():
+                    submit(play, exe, name)
+            for name in ('blackjack', 'briscola', 'unigames', 'motron', 'raid', 'mineshaftgap',
+                         'termwalker', 'soilediron', 'brokenaltars', 'comchinko', 'roguebot',
+                         'trenchangle'):
+                if (games / (name + '.d64')).is_file():
+                    submit(disk, exe, name, drive=True)
+            for name in ('stercore_xd', 'death_weapon', 'dead_test'):
+                if (games / (name + '.crt')).is_file():
+                    submit(play, exe, name)
 
         print('NTSC gameplay checks', flush=True)
         os.environ['NTV64_VIC'] = '6567R8'
-        for name in ('pong', 'hammurabi', 'ghosthour', 'hangman-xl-packed',
-                     'TinyBubbles', 'panik_boom'):
-            play(exe, name)
-        for name in ('sfirehawk64.prg', 'stercore_xd.crt', 'death_weapon.crt', 'dead_test.crt'):
-            if (games / name).is_file():
-                play(exe, (games / name).stem)
+        with workers(args.jobs) as submit:
+            for name in ('pong', 'hammurabi', 'ghosthour', 'hangman-xl-packed',
+                         'TinyBubbles', 'panik_boom'):
+                submit(play, exe, name)
+            for name in ('sfirehawk64.prg', 'stercore_xd.crt', 'death_weapon.crt', 'dead_test.crt'):
+                if (games / name).is_file():
+                    submit(play, exe, (games / name).stem)
 
 
 if __name__ == '__main__':

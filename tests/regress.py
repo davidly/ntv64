@@ -1,9 +1,11 @@
 """Build ntv64 and run its portable regression suites."""
 import argparse
 import os
+import shutil
 from pathlib import Path
 
-from support import device, frontends, root, run, script, windows
+import drive
+from support import add_jobs, workers, device, frontends, root, run, script, windows
 
 
 def main():
@@ -13,24 +15,35 @@ def main():
     parser.add_argument('--opcodes', action='store_true', help='include 2,440,000 CPU vectors')
     parser.add_argument('--cache', type=Path, help='CPU vector cache directory (implies --opcodes)')
     parser.add_argument('--all', action='store_true', help='CI, ROMs, games and CPU vectors')
+    parser.add_argument('--ccache', action='store_true', help='cache test object files locally using ccache')
+    add_jobs(parser)
     args = parser.parse_args()
     if args.ci and (args.games or args.opcodes or args.cache or args.all):
         parser.error('--ci runs alone and never uses local firmware')
 
+    if args.ccache:
+        if not shutil.which('ccache'):
+            parser.error('--ccache requires ccache on PATH')
+        os.environ['NTV64_CCACHE'] = '1'
+    print(f'Running with up to {args.jobs} jobs', flush=True)
+    options = ['--jobs', str(args.jobs)]
     if args.ci or args.all:
-        script('tests/ci.py', timeout=900)
+        script('tests/ci.py', *options, timeout=900)
         if args.ci:
             return
 
     os.environ.update(SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     os.environ.pop('NTV64_MUTE', None)
     frontends()
-    script('tests/smoke.py')
+    with workers(args.jobs) as submit:
+        submit(script, 'tests/raster.py')
+        drive.schedule(submit)
+        for name in ('keyboard', 'smoke', 'timers', 'banking'):
+            submit(script, f'tests/{name}.py')
+        submit(device, 'via')
+        submit(device, 'sid')
+    # Both checks have real-time deadlines.
     run(root / ('monitor/monitor.exe' if windows else 'monitor/monitor'), '--smoke')
-    for name in ('raster', 'timers', 'banking', 'drive', 'keyboard'):
-        script(f'tests/{name}.py')
-    device('via')
-    device('sid')
     script('test-sound.py')
 
     if args.games or args.all:
@@ -38,14 +51,18 @@ def main():
                      'space-shooter-15.prg', 'rocketlnd.prg', 'snake64.prg', 't2048.prg'):
             if not (root / 'games' / game).is_file():
                 parser.error(f'Missing games/{game} (see README.md)')
-        for name in ('extras', 'disk', 'bitmap', 'scroll', 'shooter', 'rocket',
-                     'snake', 't2048', 'queen'):
-            print('Running', name, flush=True)
-            script(f'tests/{name}.py', timeout=None)
+        # Reserve slots for the long monitor scenarios while extras runs
+        # its own game pool. No child inherits the entire budget twice.
+        scenarios = ('queen', 't2048', 'snake', 'disk', 'scroll', 'shooter', 'rocket', 'bitmap')
+        slots = min(len(scenarios), args.jobs // 2)
+        with workers(slots + 1) as submit:
+            submit(script, 'tests/extras.py', '--jobs', str(args.jobs - slots), timeout=None)
+            for name in scenarios:
+                submit(script, f'tests/{name}.py', timeout=None)
 
     if args.opcodes or args.cache or args.all:
         cache = [args.cache.resolve()] if args.cache else []
-        script('tests/opcodes.py', *cache, timeout=None)
+        script('tests/opcodes.py', *options, *cache, timeout=None)
     print('Regression suite passed')
 
 

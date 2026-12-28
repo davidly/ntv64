@@ -256,52 +256,68 @@ def warm_tests(folder):
         assert image.read_bytes() == blank_disk()
 
 
-if __name__ == '__main__':
-    with tempfile.TemporaryDirectory() as tmp:
-        from support import device
-        platter = Path(tmp) / 'platter.d64'
-        platter.write_bytes(blank_disk())
-        device('platter', cwd=tmp)
-        for image in ('platter.d64', 'swapA.d64', 'swapB.d64'):
-            assert (Path(tmp) / image).read_bytes() == blank_disk()
-        warm_tests(Path(tmp))
-        format_tests(Path(tmp))
-        loader_tests(Path(tmp))
-        raw_tests(Path(tmp))
-        geometry_tests(Path(tmp))
-        error_tests(Path(tmp))
-        directory_tests(Path(tmp))
-        original = blank_disk()
-        for writer in (0, 1):
-            disk = Path(tmp) / f'drive{writer}.d64'
-            disk.write_bytes(original)
-            # Verify the selected backend before any command clears its startup status.
-            status = run(disk, writer, '10 open 15,8,15\n20 input#15,e,e$,t,s:print e;e$\n30 close 15\nrun\n')
-            expected = '73 CBM DOS V2.6 1541' if writer else '0 OK'
-            assert expected in (line.strip() for line in status.splitlines()), status
-            run(disk, writer, '10 print 6*7\nsave "probe",8\n')
-            saved = disk.with_suffix('.saves.d64')
-            assert saved.stat().st_size == len(original)
-            directory = run(disk, 1-writer, 'load "$",8\nlist\n')
-            assert '"PROBE"' in directory and '663 BLOCKS FREE.' in directory, directory
-            result = run(disk, 1-writer, 'load "probe",8\nrun\n')
-            assert '42' in result.split(), result
-            run(disk, 1-writer, '10 print 7*9\nsave "@0:probe",8\n')
-            result = run(disk, writer, 'load "probe",8\nrun\n')
-            assert '63' in result.split(), result
-            assert disk.read_bytes() == original
-            # A D64 sector has 254 payload bytes. Four tokenized REMs,
-            # one PRINT, the load address and final link total 254 bytes.
-            for delta in (-1, 0, 1):
-                edge = Path(tmp) / f'edge{writer}_{delta}.d64'
-                edge.write_bytes(original)
-                lines = ''.join(f'{n}rem' + 'A'*(54 + (delta if n == 1 else 0)) + '\n'
-                                for n in range(1, 5))
-                run(edge, writer, lines + '5print1234\nsave "edge",8\n')
-                data = edge.with_suffix('.saves.d64').read_bytes()
-                entry = 17*21*256 + 258
-                assert int.from_bytes(data[entry+28:entry+30], 'little') == (2 if delta > 0 else 1)
-                loaded = run(edge, 1-writer, 'load "edge",8\nrun\n')
-                assert '1234' in loaded.split() and edge.read_bytes() == original
+def platter_tests(tmp):
+    from support import device
+    platter = Path(tmp) / 'platter.d64'
+    platter.write_bytes(blank_disk())
+    device('platter', cwd=tmp)
+    for image in ('platter.d64', 'swapA.d64', 'swapB.d64'):
+        assert (Path(tmp) / image).read_bytes() == blank_disk()
+
+
+def exchange_tests(tmp):
+    original = blank_disk()
+    for writer in (0, 1):
+        disk = Path(tmp) / f'drive{writer}.d64'
+        disk.write_bytes(original)
+        # Verify the selected backend before any command clears its startup status.
+        status = run(disk, writer, '10 open 15,8,15\n20 input#15,e,e$,t,s:print e;e$\n30 close 15\nrun\n')
+        expected = '73 CBM DOS V2.6 1541' if writer else '0 OK'
+        assert expected in (line.strip() for line in status.splitlines()), status
+        run(disk, writer, '10 print 6*7\nsave "probe",8\n')
+        saved = disk.with_suffix('.saves.d64')
+        assert saved.stat().st_size == len(original)
+        directory = run(disk, 1-writer, 'load "$",8\nlist\n')
+        assert '"PROBE"' in directory and '663 BLOCKS FREE.' in directory, directory
+        result = run(disk, 1-writer, 'load "probe",8\nrun\n')
+        assert '42' in result.split(), result
+        run(disk, 1-writer, '10 print 7*9\nsave "@0:probe",8\n')
+        result = run(disk, writer, 'load "probe",8\nrun\n')
+        assert '63' in result.split(), result
+        assert disk.read_bytes() == original
+        # A D64 sector has 254 payload bytes. Four tokenized REMs,
+        # one PRINT, the load address and final link total 254 bytes.
+        for delta in (-1, 0, 1):
+            edge = Path(tmp) / f'edge{writer}_{delta}.d64'
+            edge.write_bytes(original)
+            lines = ''.join(f'{n}rem' + 'A'*(54 + (delta if n == 1 else 0)) + '\n'
+                            for n in range(1, 5))
+            run(edge, writer, lines + '5print1234\nsave "edge",8\n')
+            data = edge.with_suffix('.saves.d64').read_bytes()
+            entry = 17*21*256 + 258
+            assert int.from_bytes(data[entry+28:entry+30], 'little') == (2 if delta > 0 else 1)
+            loaded = run(edge, 1-writer, 'load "edge",8\nrun\n')
+            assert '1234' in loaded.split() and edge.read_bytes() == original
     print('Cross-backend saves passed at 253, 254 and 255 bytes')
     print('Host and 1541 ROM passed: save, directory, load, replace and reload on temporary disks')
+
+
+def isolated(test):
+    with tempfile.TemporaryDirectory() as tmp:
+        test(Path(tmp))
+
+
+def schedule(submit):
+    # Share the runner's limit. Each group owns its media and save overlays.
+    for test in (platter_tests, warm_tests, format_tests, loader_tests, raw_tests,
+                 geometry_tests, error_tests, directory_tests, exchange_tests):
+        submit(isolated, test)
+
+
+if __name__ == '__main__':
+    import argparse
+    from support import add_jobs, workers
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_jobs(parser)
+    with workers(parser.parse_args().jobs) as submit:
+        schedule(submit)

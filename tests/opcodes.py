@@ -1,5 +1,7 @@
 """Run the NMOS SingleStepTests vectors for tests/opcodes.cxx."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 import json
 import struct
 import subprocess
@@ -8,7 +10,7 @@ import time
 from urllib.request import urlopen
 from pathlib import Path
 
-from support import build, workspace
+from support import add_jobs, build, workspace
 
 rev = '2f6980a2d95757486c7bee24355c360e40e2a224'
 # JAM halts the processor and has a separate reset test in opcodes.cxx.
@@ -52,17 +54,33 @@ def vectors(root, op):
     return buf
 
 
+def batches(cache, jobs):
+    if jobs == 1:
+        for op in opcodes:
+            yield vectors(cache, op)
+        return
+    # Limit packed buffers in flight and retain opcode order for diagnostics.
+    # Keep the worker count within the Windows process pool limit.
+    count = min(jobs, 61)
+    with ProcessPoolExecutor(max_workers=count) as pool:
+        for start in range(0, len(opcodes), count * 4):
+            batch = opcodes[start:start + count * 4]
+            yield from pool.map(vectors, repeat(cache), batch)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', nargs='?', type=Path,
                         default=Path.home() / '.cache/ntv64/6502-2f6980a')
-    cache = parser.parse_args().cache
+    add_jobs(parser)
+    args = parser.parse_args()
+    cache = args.cache
     cache.mkdir(parents=True, exist_ok=True)
     with workspace() as tmp:
         exe = build(tmp, 'cpu', 'tests/opcodes.cxx', 'mos6502.cxx', defines=('TEST_6502',))
         with subprocess.Popen([exe], stdin=subprocess.PIPE) as cpu:
-            for op in opcodes:
-                cpu.stdin.write(vectors(cache, op))
+            for data in batches(cache, args.jobs):
+                cpu.stdin.write(data)
             cpu.stdin.close()
             if cpu.wait(timeout=60):
                 raise SystemExit('CPU vector test failed')
