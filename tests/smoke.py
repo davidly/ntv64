@@ -1,4 +1,5 @@
 import subprocess
+import zlib
 from pathlib import Path
 import os
 
@@ -7,8 +8,8 @@ from support import device
 os.chdir(Path(__file__).resolve().parents[1])
 exe = str(Path.cwd() / ("ntv64.exe" if os.name == "nt" else "ntv64"))
 
-def basic(commands, *args):
-    p = subprocess.run([exe, *args], input=commands, capture_output=True,
+def basic(commands, *args, **env):
+    p = subprocess.run([exe, *args], input=commands, capture_output=True, env=dict(os.environ, **env),
                        text=True, timeout=8, check=True)
     assert '38911 BASIC BYTES FREE' in p.stdout and 'READY.' in p.stdout, p
     return [line.strip() for line in p.stdout.splitlines() if line.strip()]
@@ -25,6 +26,27 @@ assert '123' in basic('print 1/0\nprint 123\n')
 # A tiny tokenized 10 PRINT 6*7 listing and a corrupt backwards link.
 import tempfile
 with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp) / '[NTSC]'
+    directory.mkdir()
+    db = directory / 'video.txt'
+    source = b'10 print peek(678)\n'
+    def standard(name, model='auto'):
+        path = directory / name
+        path.write_bytes(source)
+        return basic('', path, NTV64_VIC=model, NTV64_VIDEO_DB=str(db))[-2]
+    db.write_text('# personal overrides\n')
+    assert standard('test.bas') == '1'
+    assert standard('test (nTsC).bas') == '0'
+    assert standard('test [NTSC].bas', '8565') == '1'
+    assert standard('test [PAL].bas', '6567R8') == '0'
+    assert standard('test [PAL] (NTSC).bas') == '1'
+    crc = zlib.crc32(source)
+    db.write_text(f'1 {crc:08x} PAL\n{len(source)} {crc:08x} NTSC # test\n')
+    assert standard('renamed [PAL].bas') == '0'
+    assert standard('renamed.bas', '6569') == '1'
+    db.write_text(f'{len(source)} {crc:08x} PAL\n')
+    assert standard('renamed [NTSC].bas') == '1'
+    print('KERNAL PAL/NTSC detection and override precedence passed')
     path = Path(tmp) / 'test.PRG'
     data = bytes.fromhex('01 08 0a 08 0a 00 99 36 ac 37 00 00 00')
     path.write_bytes(data)

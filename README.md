@@ -82,6 +82,7 @@ and most PETSCII controls. Use the monitor for full-screen editing.
 | Home / Shift+Home | Home / clear screen |
 | Esc or Ctrl+C | RUN/STOP |
 | Ctrl+R or Command+R | Cold reset, discarding the program |
+| Ctrl+Shift+R or Command+Shift+R | Switch PAL/NTSC and cold reset, discarding the program |
 | Ctrl+V or Command+V | Type clipboard text into the C64 |
 | Page Down (Fn+Down on Mac) | Hold for maximum speed with sound muted |
 | F9 | Toggle keyboard joystick controls |
@@ -1391,7 +1392,57 @@ writes, and synchronization of the demo across frames. It also checks
 each sprite fetch phase, X writes on either side of a match, and the
 last blocked and first available X matches during reload.
 
-### PAL VIC-II timing options
+### Automatic PAL and NTSC selection
+
+Both frontends choose a video standard at startup. The monitor shows
+it in the title bar. At the BASIC prompt, `PRINT PEEK(678)` reports 1
+for PAL or 0 for NTSC. Selection uses the first applicable rule.
+
+1. An explicit `NTV64_VIC` model wins. Unset it or use `auto` for detection.
+2. A personal entry in the text file named by `NTV64_VIDEO_DB` wins over
+   the built-in tables.
+3. The built-in tables identify the tested PAL release of Raid on Fort
+   Knox Deluxe and single-standard cartridge ROMs from MAME. Matching
+   uses file size and CRC32. For MAME, the emulator checks ROM banks
+   in order, excluding CRT headers and mirrored bytes.
+4. The filename can contain `(NTSC)`, `[NTSC]`, `(PAL)` or `[PAL]` in
+   any letter case. Directory names are ignored.
+5. Unknown files, conflicting tags and startup without a file use PAL.
+
+For example, `./monitor/monitor "My Game (NTSC).prg"` selects NTSC
+unless a higher-priority rule applies. Disk swaps leave the running
+machine alone. Command+Shift+R on Mac or Ctrl+Shift+R elsewhere changes
+standards for this session and performs the same cold reset as Ctrl+R.
+Cartridges reboot and disks remain mounted. Reload standalone programs
+after a reset. The shortcut does not change your database.
+
+#### Personal video database
+
+Generate entries from your own files, then point either frontend at
+the database. The emulator reads it offline without Python.
+
+```sh
+python3 video-db.py NTSC "My Game.prg" > "$HOME/ntv64-video.txt"
+python3 video-db.py PAL "Another Game.d64" >> "$HOME/ntv64-video.txt"
+export NTV64_VIDEO_DB="$HOME/ntv64-video.txt"
+```
+
+In PowerShell use `python video-db.py NTSC game.prg | Out-File -Encoding ascii video.txt`
+and `$env:NTV64_VIDEO_DB=(Resolve-Path video.txt).Path`. Each row has
+the whole file's decimal byte count, hexadecimal CRC32 and uppercase
+standard, for example `174848 bc2f66b4 PAL`. The first matching row wins.
+Blank lines and lines beginning with # are ignored. Files up to 4 MiB
+are fingerprinted. Renames preserve matches. Saving changes to a disk
+image can change its checksum.
+
+The [MAME cartridge metadata](https://github.com/mamedev/mame/blob/master/hash/c64_cart.xml)
+is CC0-1.0. To regenerate the compiled table from a local XML copy,
+run `python3 import-video.py c64_cart.xml > video-carts.hxx` and rebuild.
+Only entries explicitly marked PAL or NTSC with a single ROM in the
+roml area qualify. Cartridge hardware support still applies. Games tested
+on both standards remain eligible for filename selection.
+
+### VIC-II timing options
 
 For NTSC, run `NTV64_VIC=6567R8 ./ntv64` or
 `NTV64_VIC=6567R8 ./monitor/monitor`. In PowerShell set

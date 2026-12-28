@@ -74,6 +74,13 @@ static const char *exchangeDisk(const std::string& path) {
 }
 
 static SDL_Texture *frame;
+static std::string driveTitle;
+static std::string windowTitle() {
+    std::string title=vic::ntsc ? "Commodore 64 - NTSC" : "Commodore 64 - PAL";
+    if (directKeyboard) title+=" - Keyboard matrix (F12)";
+    return title+driveTitle;
+}
+
 static bool handle(const SDL_Event& e,SDL_Window *window) {
     if (e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_DROPFILE)
         warp.boot=false;
@@ -92,8 +99,8 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
             fprintf(stderr,"%s\n",error);
             if (window) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Disk unchanged",error,window);
         } else if (window) {
-            auto title="Commodore 64 - Drive 8 - "+std::filesystem::path(path).filename().string();
-            SDL_SetWindowTitle(window,title.c_str());
+            driveTitle=" - Drive 8 - "+std::filesystem::path(path).filename().string();
+            SDL_SetWindowTitle(window,windowTitle().c_str());
         }
         return true;
     }
@@ -207,7 +214,14 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
     auto mods=e.key.keysym.mod;
     if (mods&(KMOD_CTRL|KMOD_GUI)) {
         if (key==SDLK_q) return false;
-        if (key==SDLK_r) { directKeyboard=false; releaseKeys(); reset(); }
+        if (key==SDLK_r && !e.key.repeat) {
+            if (mods&KMOD_SHIFT)
+                videoChoice::manual=vic::ntsc ? videoChoice::PAL : videoChoice::NTSC;
+            directKeyboard=false;
+            releaseKeys();
+            reset();
+            if (window) SDL_SetWindowTitle(window,windowTitle().c_str());
+        }
         if (key==SDLK_c) interrupt=1;
         if (key==SDLK_v && !e.key.repeat) {
             char *text=SDL_GetClipboardText();
@@ -279,6 +293,7 @@ int main(int argc,char **argv) {
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     vic::capture=true;
+    videoChoice::start(argc>=2 && !smoke ? argv[1] : nullptr);
     reset();
     if (argc>=2 && !smoke && !loadProgram(argv[1],argc==3 ? argv[2] : nullptr)) return 1;
     SDL_SetMainReady();
@@ -288,7 +303,7 @@ int main(int argc,char **argv) {
     SDL_Rect area{0,0,1024,768};
     SDL_GetDisplayUsableBounds(0,&area);
     float scale=std::min({1.f,area.w*.94f/tv::W,(area.h-60.f)/deck::fullHeight});
-    auto w=SDL_CreateWindow("Commodore 64",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
+    auto w=SDL_CreateWindow(windowTitle().c_str(),SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
         int(tv::W*scale),int(deck::fullHeight*scale),SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
     std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(w,SDL_DestroyWindow);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"nearest");
@@ -323,7 +338,7 @@ int main(int argc,char **argv) {
         }
         if (showedKeyboard!=directKeyboard) {
             showedKeyboard=directKeyboard;
-            SDL_SetWindowTitle(w,directKeyboard ? "Commodore 64 - Keyboard matrix (F12)" : "Commodore 64");
+            SDL_SetWindowTitle(w,windowTitle().c_str());
         }
         if (!waiting || !keys.empty() || interrupt) {
             runSlice();

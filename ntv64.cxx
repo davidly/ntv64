@@ -24,6 +24,7 @@
 #include "timers.hxx"
 #include "d64.hxx"
 #include "drive.hxx"
+#include "video-choice.hxx"
 static D64 disk;
 #ifdef MONITOR
 // Motor activity alone cannot distinguish boot from streaming during play.
@@ -424,7 +425,7 @@ static void reset() {
     for (auto& chip:cia::chips) chip={};
     const char *ciaModel=std::getenv("NTV64_CIA");
     cia::original=ciaModel && !strcmp(ciaModel,"6526");
-    const char *model=std::getenv("NTV64_VIC");
+    const char *model=videoChoice::model();
     vic::setTiming(model && (!strcmp(model,"6567R8") || !strcmp(model,"6567")));
     vic::mos8565=model && !strcmp(model,"8565");
     vic::mos6569r1=model && !strcmp(model,"6569R1");
@@ -590,6 +591,7 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
             fprintf(stderr,"%s: invalid or unsupported C64 cartridge\n",path);
             return false;
         }
+        videoChoice::cartridge(videoChoice::cartridges);
         reset();
         return true;
     }
@@ -652,6 +654,7 @@ int main(int argc,char **argv) {
     }
     SDL_SetMainReady();
     atexit([]{audio.reset();});
+    videoChoice::start(argc>=2 ? argv[1] : nullptr);
     reset();
     if (argc>=2 && !loadProgram(argv[1],argc==3 ? argv[2] : nullptr)) return 1;
 #ifdef _WIN32

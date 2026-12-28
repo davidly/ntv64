@@ -241,6 +241,26 @@ static int testKeyboard(SDL_Window *w) {
     check(onScreen("RESTORE TEXT INPUT"),"demo exit");
     puts("BASIC matrix demo passed");
 #endif
+    for (auto mod:{KMOD_CTRL,KMOD_GUI}) {
+        bool before=vic::ntsc;
+        directKeyboard=mod==KMOD_GUI;
+        joystickMode=!directKeyboard;
+        SDL_Event e{};
+        e.type=SDL_KEYDOWN;
+        e.key.keysym.sym=SDLK_r;
+        e.key.keysym.mod=mod|KMOD_SHIFT;
+        handle(e,w);
+        check(vic::ntsc!=before && !directKeyboard && !vic::frames,"video reset");
+        check(strstr(SDL_GetWindowTitle(w),before ? "PAL" : "NTSC"),"video title");
+        e.key.repeat=1;
+        handle(e,w);
+        check(vic::ntsc!=before,"ignore repeated video shortcut");
+        e.key.repeat=0;
+        e.key.keysym.mod=mod;
+        handle(e,w);
+        check(vic::ntsc!=before,"ordinary reset retains video mode");
+    }
+    puts("PAL/NTSC monitor shortcut and title passed");
     // The freezer shortcut must bypass joystick fire and matrix F.
     for (auto mod:{KMOD_CTRL,KMOD_GUI}) {
         cart::hardware=cart::ActionReplay;

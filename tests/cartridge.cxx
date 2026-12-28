@@ -334,5 +334,21 @@ int main() {
     assert(!mount(header(0,0,1)+chip(0,0x9000,0)));
     assert(!mount(header(0,0,0)+chip(0,0x8000,0)));
     assert(!mount("bad") && cart::mode==cart::Ultimax && peek(0xfffc)==0x23);
+    // Raw ROM checksums computed independently with Python zlib. Reverse
+    // CHIP order and exclude the mirrored high halves of Action Replay.
+    const videoChoice::Entry testDB[]={{32768,0x88da9937,videoChoice::NTSC},
+                                        {131072,0x8eb84809,videoChoice::PAL}};
+    for (unsigned n:{4,8}) {
+        auto crt=header(n==4 ? cart::ActionReplay : cart::SuperSnapshot,0,1);
+        for (int i=int(n)-1;i>=0;--i) crt+=chip(i,0x8000,i,n==4 ? 8192 : 16384);
+        assert(mount(crt));
+        videoChoice::start(nullptr);
+        videoChoice::cartridge(testDB);
+        assert(videoChoice::selected==(n==4 ? videoChoice::NTSC : videoChoice::PAL));
+        videoChoice::selected=videoChoice::PAL;
+        videoChoice::cartridge(testDB);
+        assert(videoChoice::selected==videoChoice::PAL);
+    }
+    puts("CRT video database passed");
     puts("CRT parser, 8K, 16K, Ultimax, Ocean and EasyFlash passed");
 }
