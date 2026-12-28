@@ -1,5 +1,6 @@
 // Fixed workload independent of installed games, firmware contents and SDL drivers.
 static int benchmark(bool analog) {
+    vic::phase=0; // Anchor the synthetic workload at the start of a frame.
     banking::direction=0x2f;
     banking::latch=0x35;
     cpu.pc=0xc000;
@@ -43,6 +44,8 @@ static int benchmark(bool analog) {
     const char *mode=std::getenv("NTV64_1541");
     if (mode && !strcmp(mode,"1")) {
         drive::powerOn(dos1541Rom);
+        drive::balance=7LL*machine::clockHz;
+        drive::catchUp(); // Finish reset before installing the test program.
         drive::processor.pc=0x200;
         // Poll VIA timer 1 and store the low byte in drive RAM.
         static constexpr uint8_t poll[]={0xad,0x04,0x18,0x85,0x10,0x4c,0,2};

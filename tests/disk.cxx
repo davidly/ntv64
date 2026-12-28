@@ -8,7 +8,7 @@ uint8_t memory[65536];
 
 static void checkDrive(const D64& disk) {
     drive::mount(disk.rawImage(),dos1541Rom);
-    assert(drive::processor.pc==(dos1541Rom[0x3ffc]|dos1541Rom[0x3ffd]<<8));
+    assert(!drive::processor.pc && !drive::balance); // No clocks yet.
     drive::write(0x02e2,0x59);
     drive::write(0xa2e2,1); // Krill writes here during transmission.
     assert(drive::read(0x02e2)==0x59 && drive::read(0xa2e2)==dos1541Rom[0x22e2]);

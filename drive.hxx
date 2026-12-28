@@ -479,21 +479,30 @@ inline bool insertG64(std::istream& file) {
     return true;
 }
 
-inline void powerOn(const uint8_t *firmware) {
-    dataBus=0;
-    rom=firmware;
+// Reset the electronics without ejecting the disk or moving the head.
+// Never close a partially filled write gate through finishWrite().
+inline void warmReset() {
+    if (format.next && medium) insert(medium->rawImage(),medium);
+    output.clear();
+    writeHead=writeStart=0;
+    serial={}; mechanism={};
     bitPhase=ones=bitCount=shift=0;
-    serial={}; mechanism={}; processor={};
-    std::fill_n(ram,2048,0);
-    spinning=halftrack=36;
-    stepAge=settle=changeClocks=0;
-    position=phase=host=byte=0;
+    host=byte=0;
     sync=awaitClock=false;
     interrupts=0;
     balance=0;
-    processor.pc=read(0xfffc)|read(0xfffd)<<8;
-    processor.fInterruptDisable=true;
+    processor.soft_reset();
     setHost(memory[0xdd00]|~memory[0xdd02]);
+}
+inline void powerOn(const uint8_t *firmware) {
+    dataBus=0;
+    rom=firmware;
+    processor={};
+    std::fill_n(ram,2048,0);
+    spinning=halftrack=36;
+    stepAge=settle=changeClocks=0;
+    position=phase=0;
+    warmReset();
 }
 inline void mount(const uint8_t *image,const uint8_t *firmware,D64 *target=nullptr) {
     insert(image,target);

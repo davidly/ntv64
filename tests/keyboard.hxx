@@ -135,7 +135,14 @@ static int testKeyboard(SDL_Window *w,SDL_Texture *screen) {
             keys.clear();
         }
     }
+    auto previousPC=cpu.pc;
+    auto previousSP=cpu.sp;
     mouse(deck::restore);
+    check(!waiting && cpu.nmiPending && cpu.pc==previousPC,"RESTORE request");
+    auto clocks=cpu.emulate(1);
+    check(clocks>=7 && !cpu.nmiPending && cpu.sp==uint8_t(previousSP-3),"RESTORE entry");
+    check(memory[0x100+previousSP]==(previousPC>>8) &&
+          memory[0x100+uint8_t(previousSP-1)]==uint8_t(previousPC),"RESTORE return PC");
     check(cpu.pc==(memory[0xfffa]+256*memory[0xfffb]) && !waiting,"RESTORE NMI");
     reset();
     while (!waiting) runSlice();

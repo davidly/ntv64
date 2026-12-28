@@ -46,13 +46,16 @@ struct LightPen {
         low=levelLow;
     }
     void clock(unsigned row,unsigned dot) {
-        bool held=!row && !dot && low;
-        if (!row && !dot) latched=false;
+        // The first clock still belongs to the old frame for the pen.
+        // Sample PB4 on clock two, including a change on clock one.
+        bool start=!row && dot==1;
+        bool held=start && low;
+        if (start) latched=false;
         bool hit=aim==int(row*lineCycles+dot);
         if (hit) aim=-1;
         bool edge=pulse;
         pulse=false;
-        if (latched || !(edge || held || hit)) return;
+        if ((!row && !dot) || latched || !(edge || held || hit)) return;
         latched=true;
         if (row+1==frameLines && dot) return;
         // PB4 has already advanced to the clock following the write.
@@ -209,7 +212,7 @@ inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
     unsigned row=pos/lineCycles, dot=pos%lineCycles;
     unsigned delay=0;
     while (count) {
-        if ((!row && !dot) || pen.pulse || pen.aim>=0) pen.clock(row,dot);
+        if ((!row && dot==1) || pen.pulse || pen.aim>=0) pen.clock(row,dot);
         if (row==0) displayLatched=false;
         if (row==48 && (memory[0xd011]&16)) displayLatched=true;
         bool bad=displayLatched && row>=48 && row<=247 && !((row^memory[0xd011])&7);

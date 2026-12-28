@@ -298,7 +298,7 @@ static void hammurabi() {
 }
 
 static void bubbles() {
-    advanceFrames(103);
+    advanceFrames(vic::ntsc ? 105 : 103);
     check(pendingLoad.empty() && memory[0xd015]==15 && (memory[0xd01a]&1),
           "stack autostart and raster IRQ");
     // The shot timing selects the colors via the SID noise generator.
@@ -727,9 +727,8 @@ static void keyboardStart() {
 }
 
 static void arcadeStart() {
-    // The two raster schedules reach the same ten-point hit with
-    // the first fire press one frame later on PAL.
-    advanceFrames(game=="sfirehawk64" && !vic::ntsc ? 501 : 500);
+    // Start Space Firehawk on the wave that scores ten on the first hit.
+    advanceFrames(game=="sfirehawk64" ? 501 : 500);
     press(SDLK_f);
     advanceFrames(290);
     press(SDLK_f);
@@ -738,7 +737,7 @@ static void arcadeStart() {
     int score=memory[0x43e];
     advanceFrames(50);
     // In Space Firehawk stop short of the right edge and keep firing
-    // through the next wave. Check the same ten-point hit below.
+    // through the next wave. NTSC lands two additional hits.
     bool firehawk=game=="sfirehawk64";
     press(SDLK_d,firehawk ? 20 : 50);
     advanceFrames(100);
@@ -758,8 +757,8 @@ static void arcadeStart() {
         check(vic::bank()+vic::screenBase()==0x4400 && memory[0xd001]<y &&
               memory[0xd001]==memory[0xd003],"bounce with paired sprites in Meadow");
     } else {
-        check(memory[0xd015]==255 && score==0xa1 && memory[0x43e]==0xa2,
-              "increase score from 10 to 20");
+        check(memory[0xd015]==255 && score==0xa1 && memory[0x43e]==(vic::ntsc ? 0xa4 : 0xa2),
+              vic::ntsc ? "increase score from 10 to 40" : "increase score from 10 to 20");
     }
 }
 

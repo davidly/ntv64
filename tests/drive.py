@@ -232,6 +232,20 @@ def directory_tests(folder):
     print('Chained directories, rename, wildcard scratch and replacement passed')
 
 
+def warm_tests(folder):
+    from support import build, run as execute
+    probe = build(folder, 'warmdrive', 'tests/warmdrive.cxx', 'mos6502.cxx', sdl=True)
+    program = ''.join(f'{n}rem' + 'X'*54 + '\n' for n in range(1, 9))
+    for model in ('6569', '6567R8'):
+        image = folder / f'warm{model}.d64'
+        image.write_bytes(blank_disk())
+        run(image, 0, program + 'save "probe",8\n')
+        execute(probe, image, NTV64_1541='1', NTV64_MUTE='1', NTV64_VIC=model)
+        listing = run(image, 0, 'load "$",8\nlist\n')
+        assert '"PROBE"' in listing and '"RECOVERED"' in listing and 'PARTIAL' not in listing, listing
+        assert image.read_bytes() == blank_disk()
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         from support import device
@@ -240,6 +254,7 @@ if __name__ == '__main__':
         device('platter', cwd=tmp)
         for image in ('platter.d64', 'swapA.d64', 'swapB.d64'):
             assert (Path(tmp) / image).read_bytes() == blank_disk()
+        warm_tests(Path(tmp))
         format_tests(Path(tmp))
         loader_tests(Path(tmp))
         raw_tests(Path(tmp))

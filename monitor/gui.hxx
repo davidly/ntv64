@@ -248,7 +248,7 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
                 videoChoice::manual=vic::ntsc ? videoChoice::PAL : videoChoice::NTSC;
             directKeyboard=false;
             releaseKeys();
-            reset();
+            reset(true);
             if (window) SDL_SetWindowTitle(window,windowTitle().c_str());
         }
         if (key==SDLK_c) interrupt=1;

@@ -150,7 +150,7 @@ int main() {
             }
             std::vector<uint8_t> stream(5,255);
             encode(stream,block,260);
-            enum Action { exchange, stopMotor, stepAway, uninterrupted };
+            enum Action { exchange, stopMotor, stepAway, resetDrive, uninterrupted };
             auto send=[&](Action action) {
                 position=start+23;
                 phase=0;
@@ -171,11 +171,17 @@ int main() {
                     write(0x1c01,b);
                     advance(period);
                 }
+                // Even a complete block is uncommitted until the gate closes.
+                if (action==resetDrive) {
+                    warmReset();
+                    assert(output.empty() && !writeHead && !writing());
+                    write(0x1c00,port);
+                }
                 write(0x1c0c,0xee);
             };
             auto old=track;
             auto prior=mountDisk();
-            for (Action action:{exchange,stopMotor,stepAway}) {
+            for (Action action:{exchange,stopMotor,stepAway,resetDrive}) {
                 send(action);
                 assert(track==old);
                 auto unchanged=mountDisk();
@@ -212,6 +218,13 @@ int main() {
     assert(format.next==2 && format.image.size()==21*256);
     insert(disk.rawImage(),&disk);
     assert(!format.next && format.image.empty());
+    writeHead=2;
+    output.assign(firstTrack.size(),0x55);
+    std::fill_n(output.begin(),4000,255);
+    finishWrite();
+    assert(format.next==1 && tracks[1]!=firstTrack);
+    warmReset();
+    assert(!format.next && tracks[1]==firstTrack);
     assert(stale.publishFormat(blank)!=0);
     blank[357*256+4]=0; // invalid free count
     assert(disk.publishFormat(blank)!=0);

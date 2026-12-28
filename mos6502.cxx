@@ -22,11 +22,9 @@ static uint8_t g_State = 0;
 
 #define stateTraceInstructions 1
 #define stateEndEmulation 2
-#define stateSoftReset 4
 
 void MOS_6502::trace_instructions( bool t ) { if ( t ) g_State |= stateTraceInstructions; else g_State &= ~stateTraceInstructions; }
 void MOS_6502::end_emulation() { g_State |= stateEndEmulation; }
-void MOS_6502::soft_reset() { g_State |= stateSoftReset; }
 
 uint8_t memory[ 65536 ];
 MOS_6502 cpu;
@@ -272,12 +270,19 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         if ((a&31)>=25) return;
         sid_write(a&31,v,cycles);
     }
-    if (a==0xd019) {
-        // Poll before acknowledging. The collision latch can still
+    if (a==0xd019 || a==0xd01a) {
+        // Poll with the old mask before the final write. The collision latch can still
         // change between the poll and the write to D019.
         if (cycles>2) vic::beforeAccess(cycles-2,4);
         vic::finishLines(cycles-1);
         if (vic::irqSampled(cycles)) cpu.polledIRQ=true;
+        if (a==0xd01a) {
+            // D01A changes the visible IRQ line immediately. The next
+            // CPU boundary uses only the sample saved above.
+            cpu.deferVicIRQ=true;
+            memory[a]=v;
+            return;
+        }
         if (memory[0xd015] && cycles>1) vic::beforeAccess(cycles-1,4);
         memory[a]&=~(v&15);
         return;
@@ -489,20 +494,10 @@ void MOS_6502::op_php(bool software)
     push( pf );
 } //op_php
 
-void MOS_6502::irq(bool nmi) {
-    // The caller already sampled I, possibly before CLI, SEI or PLP.
-    push(pc>>8);
-    push(pc&255);
-    op_php(false);
-    fInterruptDisable=true;
-    pc=get_word(nmi ? 0xfffa : 0xfffe);
-}
-
 // Write cycles can finish while the VIC is requesting the bus. Include
 // both writes of memory RMW opcodes, even where the data path combines them.
 static constexpr unsigned writeMask(unsigned op) {
     switch (op) {
-    case 0x00: return 0x1c; // BRK and hardware interrupt stack pushes
     case 0x20: return 0x18; // JSR
     case 0x08: case 0x48: return 4; // PHP, PHA
     case 0x81: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
@@ -536,11 +531,72 @@ static inline void tick(unsigned& elapsed,unsigned count,unsigned mask=0) {
     elapsed+=count;
 }
 
+// NMOS RESET uses the interrupt bus sequence with reads in place
+// of the three stack writes. RDY can stretch any of the seven reads.
+void MOS_6502::resetEntry(unsigned& cycles) {
+    if (resetStep==1) {
+        jammed=nmiPending=false;
+        polledIRQ=useOldMask=deferTimerIRQ=deferVicIRQ=false;
+#ifndef TEST_6502
+        if (!drive::running) {
+            // The 6510 releases the banking pins before reading the vector.
+            banking::direction=0;
+            cart::nmiPending=false;
+            cia::chips[1].edge=cia::chips[1].deferNmi=false;
+            drive::interrupts=0;
+        }
+#endif
+    }
+    // A short IEC time slice can end between any two drive reads.
+    tick(cycles,1);
+    switch (resetStep++) {
+        case 1: case 2: readByte(pc,cycles,7); break;
+        case 3: case 4: case 5: readByte(0x100|sp--,cycles,7); break;
+        case 6: fInterruptDisable=true; resetLow=readByte(0xfffc,cycles,7); break;
+        case 7:
+            pc=resetLow|(readByte(0xfffd,cycles,7)<<8);
+            resetStep=0;
+            break;
+    }
+}
+
+// BRK has already fetched its opcode. IRQ and NMI discard two
+// reads at the interrupted PC. Each can acknowledge an I/O register.
+void MOS_6502::interruptEntry(unsigned& cycles,bool software,bool nmi) {
+    if (!software) {
+        tick(cycles,1);
+        (void)readByte(pc,cycles,6);
+    }
+    tick(cycles,1);
+    (void)readByte(uint16_t(pc+software),cycles,5);
+    uint16_t saved=pc+(software ? 2 : 0);
+    tick(cycles,1,1);
+    push(saved>>8);
+    tick(cycles,1,1);
+    push(saved&255);
+    tick(cycles,1,1);
+    op_php(software);
+    fInterruptDisable=true;
+
+    // An NMI can redirect BRK or IRQ up to vector selection without
+    // changing the stacked B bit. Later edges wait one instruction.
+    if (!drive::running && !nmi && cia::chips[1].nmiReady()) {
+        cia::chips[1].edge=false;
+        nmi=true;
+    }
+    uint16_t vector=nmi ? 0xfffa : 0xfffe;
+    tick(cycles,1);
+    uint8_t low=get_byte(vector);
+    tick(cycles,1);
+    pc=low|(get_byte(vector+1)<<8);
+    if (!drive::running && cia::chips[1].nmiReady()) cia::chips[1].deferNmi=true;
+}
+
 // NMOS indexed STA reads the provisional address even without a carry.
 // On I/O pages this can acknowledge an interrupt before the final write.
 static uint16_t indexed_store(uint16_t base,uint8_t index,unsigned& cycles) {
     uint16_t target=base+index;
-    (void)readByte((base&0xff00)|(target&255),cycles);
+    (void)readByte((base&0xff00)|(target&255),cycles,1);
     tick(cycles,1,1);
     return target;
 }
@@ -551,8 +607,13 @@ static uint16_t indexed_read(uint16_t base, uint8_t index, unsigned &cycles)
     uint16_t target = base + index;
     if ((base ^ target) & 0xff00)
     {
-        (void)get_byte((base & 0xff00) | (target & 255));
+        // A provisional ICR read can clear IRQ. If DMA stretches the
+        // final read, the CPU polls after the request has gone away.
+        bool prior=cpu.polledIRQ;
+        (void)readByte((base&0xff00)|(target&255),cycles,1);
+        unsigned before=cycles;
         tick(cycles,1);
+        if (cycles-before>1) cpu.polledIRQ=prior;
     }
     return target;
 }
@@ -616,32 +677,49 @@ void MOS_6502::undocumented(uint8_t op,unsigned& cycles) {
         if (op==0x93) addr=get_word_pagewrap(operand,cycles);
         if (op==0x9b) sp=a&x;
         uint8_t data=op==0x9c ? y : op==0x9e ? x : a&x;
-        data&=(addr>>8)+1;
+        uint8_t masked=data&((addr>>8)+1);
         uint16_t target=addr+(op==0x9c ? x : y);
-        if ((target^addr)&0xff00) target=(data<<8)|(target&255);
-        set_byte(target,data,cycles);
+        unsigned before=cycles;
+        tick(cycles,1);
+        bool stalled=cycles-before>1;
+        (void)readByte((addr&0xff00)|(target&255),cycles,1);
+        // x64sc 3.9: a stalled provisional read drops the high-byte
+        // mask on the data bus. Page crossing still uses the masked address.
+        if ((target^addr)&0xff00) target=(masked<<8)|(target&255);
+        tick(cycles,1,1);
+        set_byte(target,stalled ? data : masked,cycles);
         return;
     }
     }
 
     // Remaining families use the same addressing pattern as the ALU.
     unsigned family=op>>5;
+    // Absolute indexed and (zp),Y RMW always read the provisional
+    // address, even without a carry. This can clear a CIA interrupt.
+    auto rmwAddress=[&](uint16_t base,uint8_t index) {
+        uint16_t target=base+index;
+        (void)readByte((base&0xff00)|(target&255),cycles,3);
+        tick(cycles,1);
+        return target;
+    };
     switch (op&31) {
     case 3: addr=get_word_pagewrap(uint8_t(operand+x),cycles); break;
     case 7: case 15: break;
     case 19:
         addr=get_word_pagewrap(operand,cycles);
-        addr=family==5 ? indexed_read(addr,y,cycles) : uint16_t(addr+y);
+        addr=family==5 ? indexed_read(addr,y,cycles) : rmwAddress(addr,y);
         break;
     case 23: addr=uint8_t(operand+((family==4 || family==5) ? y : x)); break;
-    case 27: addr+=y; break;
-    case 31: addr=family==5 ? indexed_read(addr,y,cycles) : uint16_t(addr+x); break;
+    case 27: addr=rmwAddress(addr,y); break;
+    case 31: addr=family==5 ? indexed_read(addr,y,cycles) : rmwAddress(addr,x); break;
     default: mos6502_hard_exit("unknown opcode %02x",op); return;
     }
     if (family==4) { set_byte(addr,a&x,cycles); return; } // SAX
-    uint8_t data=get_byte(addr);
-    if (family==5) { a=x=data; set_nz(a); return; } // LAX
-    set_byte(addr,data,cycles-1);
+    if (family==5) { a=x=get_byte(addr); set_nz(a); return; } // LAX
+    uint8_t data=readByte(addr,cycles,2);
+    tick(cycles,1,1);
+    set_byte(addr,data,cycles);
+    tick(cycles,1,1);
     if (family<4) data=op_rotate(op,data); // SLO, RLA, SRE, RRA
     else data+=family==6 ? -1 : 1;         // DCP, ISC
     set_byte(addr,data,cycles);
@@ -666,21 +744,21 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
 #endif
     while ( cycles < maxcycles )
     {
-        if (jammed) {
+        if (resetStep && (drive::running || !reu::active)) {
+            do { resetEntry(cycles); } while (resetStep && !drive::running);
+            continue;
+        }
+        if (jammed && !resetStep) {
             if (drive::running) break;
-            if (g_State&stateSoftReset) { jammed=false; g_State&=~stateSoftReset; pc=get_word(0xfffc); }
-            else {
-                if (drive::enabled()) drive::balance+=1000000LL*(maxcycles-cycles);
-                cia::advance(maxcycles-cycles);
-                cycles=maxcycles;
-                break;
-            }
+            if (drive::enabled()) drive::balance+=1000000LL*(maxcycles-cycles);
+            cia::advance(maxcycles-cycles);
+            cycles=maxcycles;
+            break;
         }
 #ifndef TEST_6502
         if (drive::running) {
             if (!fInterruptDisable && (drive::serial.irq() || drive::mechanism.irq())) {
-                irq();
-                tick(cycles,7);
+                interruptEntry(cycles,false,false);
                 continue;
             }
         } else {
@@ -704,31 +782,22 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
             if ((memory[0xd01a]&6) && memory[0xd015] && cycles>1)
                 vic::beforeAccess(cycles-1,4);
-            bool nmi=cart::nmiPending || (cia::chips[1].nmiReady() && !cia::chips[1].deferNmi);
-            cart::nmiPending=false;
+            bool nmi=nmiPending || cart::nmiPending || (cia::chips[1].nmiReady() && !cia::chips[1].deferNmi);
+            nmiPending=cart::nmiPending=false;
             cia::chips[1].deferNmi=false;
             bool masked=useOldMask ? oldMask : fInterruptDisable;
             useOldMask=false;
-            bool request=polledIRQ || (reu::enabled && (reu::reg[0]&128)) || (!deferTimerIRQ && cia::chips[0].irqSampled()) || vic::irqSampled(cycles);
+            bool request=polledIRQ || (reu::enabled && (reu::reg[0]&128)) || (!deferTimerIRQ && cia::chips[0].irqSampled()) || (!deferVicIRQ && vic::irqSampled(cycles));
             // PB4 can change the opcode fetched from VIC I/O after the IRQ poll.
             if (vic::pen.pulse) vic::pen.clock(vic::line(cycles),(vic::phase+cycles)%vic::lineCycles);
-            polledIRQ=deferTimerIRQ=false;
+            polledIRQ=deferVicIRQ=deferTimerIRQ=false;
             if (nmi || (request && !masked)) {
                 if (nmi) cia::chips[1].edge=false;
                 if (drive::enabled()) {
                     drive::catchUp();
                     ++drive::interrupts;
                 }
-                // Like BRK, IRQ entry can be redirected until vector
-                // selection. Later edges wait for a handler instruction.
-                tick(cycles,5,writes[0]);
-                if (!nmi && cia::chips[1].nmiReady()) {
-                    cia::chips[1].edge=false;
-                    nmi=true;
-                }
-                irq(nmi);
-                tick(cycles,2);
-                if (cia::chips[1].nmiReady()) cia::chips[1].deferNmi=true;
+                interruptEntry(cycles,false,nmi);
                 continue;
             }
             if ( 0 != g_State )   // grouped into one check rather than 3 every loop
@@ -737,12 +806,6 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                 {
                     g_State &= ~stateEndEmulation;
                     break;
-                }
-                else if ( g_State & stateSoftReset )
-                {
-                    g_State &= ~stateSoftReset;
-                    pc = get_word(0xfffc,cycles);
-                    continue;
                 }
                 else if ( g_State & stateTraceInstructions )
                     trace_state();
@@ -811,28 +874,52 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                 operand|=readByte(pc+2,cycles,ins_6502[op].cycles-3+carry)<<8;
             }
             tick(cycles,ins_6502[op].cycles-ins_6502[op].length);
-        } else if (!op) tick(cycles,5-fetched,writes[0]>>fetched);
+        } else if (!op) tick(cycles,1-fetched);
+        else if ((op&0x9f)==0x08 || op==0x20 || op==0x40 || op==0x60) {
+            // All stack instructions read PC+1 on the second bus clock.
+            // JSR keeps the byte. The others discard it, even on I/O.
+            tick(cycles,2-fetched);
+            operand=readByte(pc+1,cycles,ins_6502[op].cycles-2);
+            if (op==0x08 || op==0x48) tick(cycles,1,1);
+            else {
+                // JSR and pulls read the current stack slot before moving S.
+                tick(cycles,1);
+                (void)get_byte(0x100|sp);
+                if (op!=0x20) tick(cycles,ins_6502[op].cycles-3);
+            }
+        }
+        else if (op==0x58 || op==0x78) {
+            // If RDY stretches the final read, CLI can admit a late
+            // request. SEI blocks it, but an earlier sample survives.
+            tick(cycles,1-fetched);
+            unsigned before=cycles;
+            bool sampled=false;
+            if (op==0x78 && !drive::running && !oldMask) {
+                if ((memory[0xd01a]&6) && memory[0xd015]) vic::beforeAccess(before,4);
+                vic::finishLines(before);
+                const auto& cia1=cia::chips[0];
+                sampled=(cia1.asserted && cia1.delay<=1) || vic::irqSampled(before+1);
+            }
+            tick(cycles,1);
+            if (cycles-before>1 && !sampled) useOldMask=false;
+        }
         else if ((op&0xcf)==0xce || (op<0x80 && (op&15)==14)) tick(cycles,4-fetched);
+        else if ((op&3)==3 && (op&0xc0)!=0x80 && writes[op]) {
+            // SLO, RLA, SRE, RRA, DCP and ISC finish their bus cycles
+            // in undocumented(), including any indexed dummy read.
+            bool indexed=mode==19 || mode==27 || mode==31;
+            tick(cycles,ins_6502[op].cycles-2-indexed-fetched);
+        }
+        else if (op==0x93 || op==0x9b || op==0x9c || op==0x9e || op==0x9f)
+            tick(cycles,ins_6502[op].cycles-2-fetched);
         else if (op==0x91 || op==0x99 || op==0x9d) tick(cycles,ins_6502[op].cycles-1-fetched);
         else tick(cycles,ins_6502[op].cycles-fetched,writes[op]>>fetched);
 
         switch( op )  // switch on fixed opcodes to use a jump table
         {
-            case 0x00: // brk
-            {
-                address = pc + 2; // brk is a 00 + one padding/intent byte; return past the padding
-                push( address >> 8 );
-                push( address & 0xff );
-                op_php(); // push with old state of interrupt flag
-                fInterruptDisable = true;
-                // NMI can redirect BRK without changing the stacked B bit.
-                bool hijack=!drive::running && cia::chips[1].nmiReady();
-                if (hijack) cia::chips[1].edge=false;
-                tick(cycles,2);
-                if (!drive::running && cia::chips[1].nmiReady()) cia::chips[1].deferNmi=true;
-                pc=get_word(hijack ? 0xfffa : 0xfffe,cycles);
+            case 0x00: // BRK
+                interruptEntry(cycles,true,false);
                 continue;
-            }
             case 0x01: case 0x21: case 0x41: case 0x61: case 0xc1: case 0xe1: /* ora/and/eor/adc/cmp/sbc (a8, x) */
             {
                 val = get_byte( cpu.pc + 1 ) + cpu.x; /* reduce expression complexity for hisoft C */
@@ -884,12 +971,12 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             case 0x1e: case 0x3e: case 0x5e: case 0x7e:                                                                       /* asl/rol/lsr/ror a16, x */
             {
                 address=get_word(pc+1,cycles);
-                (void)get_byte((address&0xff00)|uint8_t(address+x));
+                (void)readByte((address&0xff00)|uint8_t(address+x),cycles,3);
                 address+=x;
                 tick(cycles,1);
 _rot_complete:
                 // NMOS read-modify-write first writes the old value (IRQ acknowledge).
-                val=get_byte(address);
+                val=readByte(address,cycles,2);
                 if (op&8) {
                     tick(cycles,1,1);
                     set_byte(address,val,cycles);
@@ -899,27 +986,50 @@ _rot_complete:
                 break;
             }
             case 0x08: { op_php(); break; } // php
-            case 0x10: { if ( !cpu.fNegative ) goto _branch; break; }                  /* bpl */
-            case 0x30: { if ( cpu.fNegative ) goto _branch; break; }                   /* bmi */
-            case 0x50: { if ( !cpu.fOverflow ) goto _branch; break; }                  /* bvc */
-            case 0x70: { if ( cpu.fOverflow ) goto _branch; break; }                   /* bvs */
-            case 0x90: { if ( !cpu.fCarry ) goto _branch; break; }                     /* bcc */
-            case 0xb0: { if ( cpu.fCarry ) goto _branch; break; }                      /* bcs */
-            case 0xd0: { if ( !cpu.fZero ) goto _branch; break; }                      /* bne */
-            case 0xf0:                                                                 /* beq */
+            case 0x10: val=!fNegative; goto _branch; // BPL
+            case 0x30: val=fNegative;  goto _branch; // BMI
+            case 0x50: val=!fOverflow; goto _branch; // BVC
+            case 0x70: val=fOverflow;  goto _branch; // BVS
+            case 0x90: val=!fCarry;    goto _branch; // BCC
+            case 0xb0: val=fCarry;     goto _branch; // BCS
+            case 0xd0: val=!fZero;     goto _branch; // BNE
+            case 0xf0: val=fZero;                    // BEQ
             {
-                if ( !cpu.fZero )
-                    break;
 _branch:
+                // The offset is fetched even when the branch falls through.
+                int8_t offset=int8_t(get_byte(pc+1));
+                if (!val) break;
                 uint16_t next=pc+2;
-                pc=next+int8_t(get_byte(pc+1));
+                pc=next+offset;
                 unsigned extra=1+((next^pc)>>8!=0);
                 // A taken branch polls before its last clock unless it
                 // crosses a page. Preserve a late edge across emulate calls.
                 auto& chip=cia::chips[1];
                 bool sampled=chip.nmiReady();
                 bool timer=cia::chips[0].irqSampled();
-                tick(cycles,extra);
+                if (!drive::running && extra==1 && (memory[0xd01a]&15)) {
+                    // Sample the VIC alongside the CIAs, before DMA can
+                    // stretch the final read and expose a later request.
+                    if ((memory[0xd01a]&6) && memory[0xd015])
+                        vic::beforeAccess(cycles-1,4);
+                    vic::finishLines(cycles);
+                    deferVicIRQ=!vic::irqSampled(cycles);
+                }
+                // Both discarded reads use the fall-through page.
+                // Only I/O and the drive bus need individual read clocks.
+                if (drive::running || (next&0xf000)==0xd000) {
+                    tick(cycles,1);
+                    if (extra==1) {
+                        // The IRQ poll already happened before this read.
+                        bool prior=polledIRQ;
+                        (void)get_byte(next);
+                        if (!drive::running) polledIRQ=prior || timer;
+                    } else {
+                        (void)readByte(next,cycles,1);
+                        tick(cycles,1);
+                        (void)get_byte((next&0xff00)|(pc&255));
+                    }
+                } else tick(cycles,extra);
                 if (!drive::running && extra==1 && !timer && cia::chips[0].irqSampled())
                     deferTimerIRQ=true;
                 if (!drive::running && extra==1 && !sampled && chip.nmiReady())
@@ -931,11 +1041,13 @@ _branch:
             {
                 // JSR fetches the low byte before the stack writes and
                 // the high byte afterwards, even if the operands overlap S.
-                val=get_byte(pc+1);
                 address=pc+2;
+                tick(cycles,1,1);
                 push(address>>8);
+                tick(cycles,1,1);
                 push(address&255);
-                pc=val|(get_byte(address)<<8);
+                tick(cycles,1);
+                pc=operand|(get_byte(address)<<8);
                 continue;
             }
             case 0x24: { op_bit( get_byte(get_byte(pc+1)) ); break; } // bit a8   NZV
@@ -959,7 +1071,9 @@ _branch:
             case 0x60: // rts
             {
                 uint16_t lo = pop();
-                pc = 1 + ( ( (uint16_t) pop() << 8 ) | lo );
+                address=lo|(uint16_t(pop())<<8);
+                (void)get_byte(address); // RTS reads the saved PC before incrementing it
+                pc=address+1;
                 continue;
             }
             case 0x68: { a = pop(); set_nz( a ); break; } // pla    NZ
@@ -1023,11 +1137,11 @@ _ld0_complete:  /* load from page 0 */
                 if (op&16) {
                     uint16_t base=address;
                     address+=cpu.x;
-                    (void)get_byte((base&0xff00)|(address&255));
+                    (void)readByte((base&0xff00)|(address&255),cycles,3);
                     tick(cycles,1);
                 }
 _crement_complete:
-                val=get_byte(address);
+                val=readByte(address,cycles,2);
                 if (op&8) {
                     tick(cycles,1,1);
                     set_byte(address,val,cycles);

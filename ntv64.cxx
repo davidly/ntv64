@@ -406,7 +406,7 @@ bool c64_service(uint16_t pc) {
     return false;
 }
 
-static void reset() {
+static void reset(bool warmDrive=false) {
     audio.reset();
 #ifdef MONITOR
     warp={};
@@ -450,16 +450,16 @@ static void reset() {
     cart::reset();
     const char *expansion=std::getenv("NTV64_REU");
     reu::reset(cart::mode==cart::Off && expansion && !strcmp(expansion,"512"));
-    cpu.power_on();
-    if (cart::mode==cart::Ultimax) cpu.pc=banking::peek(0xfffc)+256*banking::peek(0xfffd);
     if (cart::mode!=cart::Off) {
         joystickMode=true;
 #ifdef MONITOR
         audio.paceProgram=true;
 #endif
     }
-    if (drive::rawDisk) drive::powerOn(dos1541Rom);
+    if (warmDrive && drive::enabled()) drive::warmReset();
+    else if (drive::rawDisk) drive::powerOn(dos1541Rom);
     else if (drive::enabled()) drive::mount(disk.rawImage(),dos1541Rom,&disk);
+    cpu.power_on();
     keys.clear();
     waiting=stopRequested=false;
 }

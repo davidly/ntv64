@@ -20,6 +20,8 @@ static std::string screen(int row,int length) {
 // a damaged stack, or a missing result even if execution stops.
 static int driveCpu(const char *path,unsigned budget) {
     drive::powerOn(dos1541Rom);
+    drive::balance=7LL*machine::clockHz;
+    drive::catchUp(); // Finish reset before installing the test program.
     std::ifstream in(path,std::ios::binary);
     if (in.get()!=0 || in.get()!=3) return 2;
     auto ram=drive::ram;

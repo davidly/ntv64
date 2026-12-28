@@ -45,8 +45,9 @@ int main(int argc,char **argv) {
     const uint64_t hz=vic::ntsc ? 1022727 : 985248;
     // Both CPUs execute an uninterrupted three-clock JMP $0200.
     static uint8_t firmware[16384]{};
+    firmware[0x3ffd]=2; // Reset vector $0200.
     drive::powerOn(firmware);
-    drive::processor.pc=cpu.pc=0x200;
+    cpu.pc=0x200;
     cpu.fInterruptDisable=true;
     for (auto ram:{&memory[0],&drive::ram[0]}) {
         ram[0x200]=0x4c;
@@ -68,15 +69,15 @@ int main(int argc,char **argv) {
         audio.finish(n,false,false);
         clocks+=n;
         assert(cpu.pc==0x200 && drive::processor.pc==0x200 && !cpu.jammed && !drive::processor.jammed);
-        assert(vic::phase==clocks%(vic::ntsc ? 17095 : 19656));
-        assert(cia::mainsPhase==clocks*(vic::ntsc ? 60 : 50)%hz);
+        assert(vic::phase==(clocks+7)%(vic::ntsc ? 17095 : 19656));
+        assert(cia::mainsPhase==(clocks+7)*(vic::ntsc ? 60 : 50)%hz);
         // Timer A reloads immediately on zero and holds for one clock.
         unsigned phase=unsigned(clocks%65536);
         assert(timer.count==(phase==65535 ? 65535 : 65535-phase));
         assert(AudioProbe::fraction()==clocks*Mos6581::sampleHz%hz);
         assert(memory[0xd41b]==uint8_t((clocks*0x1735)>>16));
         // The drive only begins a JMP when all three cycles are due.
-        uint64_t driveClocks=((clocks*1000000/hz)/3)*3;
+        uint64_t driveClocks=7+((clocks*1000000/hz-7)/3)*3;
         assert(drive::balance==int64_t(clocks*1000000)-int64_t(driveClocks*hz));
         assert(drive::serial.timer[1]==uint16_t(0-driveClocks));
         if (i && i%50000==0) {

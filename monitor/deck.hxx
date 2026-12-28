@@ -112,7 +112,7 @@ static void click(int x,int y) {
     if (!k) return;
     int id=pressed=k->id;
     if (id==restore) {
-        cpu.irq(true);
+        cpu.nmiPending=true;
         waiting=false;
         return;
     }

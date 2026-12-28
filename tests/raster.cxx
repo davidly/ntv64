@@ -18,6 +18,7 @@ static void selectVic(const char *model) {
 static void prepare() {
     vic::capture=true;
     reset();
+    vic::phase=0; // fixtures start at the first raster clock
     vic::mos8565=vic::mos6569r1=false;
     banking::latch=0x35;
     banking::direction=0x2f;
@@ -28,6 +29,95 @@ static void prepare() {
     cia::chips[0].timers[0].control=1;
     cia::chips[0].timers[0].stages=3;
 }
+static void resetBusTests() {
+    reset();
+    assert(vic::phase==7 && cia::mainsPhase==7*machine::mainsHz);
+    drive::powerOn(dos1541Rom);
+    auto& chip=drive::processor;
+    drive::ram[0x100]=1;
+    drive::ram[0x1ff]=2;
+    drive::ram[0x1fe]=3;
+    const uint8_t bus[]={0,0,1,2,3,dos1541Rom[0x3ffc],dos1541Rom[0x3ffd]};
+    for (int i=0;i<7;++i) {
+        drive::balance+=machine::clockHz-1;
+        drive::catchUp();
+        assert(drive::serial.timer[1]==uint16_t(-i));
+        ++drive::balance;
+        drive::catchUp();
+        assert(!drive::balance && drive::dataBus==bus[i]);
+        assert(drive::mechanism.timer[1]==uint16_t(-i-1));
+        assert(chip.sp==uint8_t(-std::clamp(i-1,0,3)));
+        if (i<6) assert(!chip.pc);
+    }
+    assert(chip.pc==(bus[5]|bus[6]<<8) && chip.fInterruptDisable);
+    assert(drive::ram[0x100]==1 && drive::ram[0x1ff]==2 && drive::ram[0x1fe]==3);
+    drive::rom=nullptr;
+    puts("1541 reset bus and fractional drive clocks passed");
+    assert(cpu.sp==0xfd && cpu.fInterruptDisable);
+    assert(cpu.pc==(memory[0xfffc]|memory[0xfffd]<<8));
+
+    // Reset takes priority over pending interrupts. The three stack
+    // cycles read through S, including wraparound, without writing.
+    for (int sp=0;sp<256;++sp) {
+        prepare();
+        for (int i=0;i<256;++i) memory[0x100+i]=uint8_t(i^sp);
+        cpu.sp=uint8_t(sp);
+        cpu.a=5; cpu.x=6; cpu.y=7;
+        cpu.fDecimal=true;
+        cpu.fInterruptDisable=false;
+        cpu.useOldMask=cpu.polledIRQ=cpu.nmiPending=true;
+        cart::nmiPending=cia::chips[1].edge=true;
+        cia::chips[0].asserted=true;
+        memory[0xd019]=memory[0xd01a]=1;
+        // KERNAL was banked out. Releasing the CPU port restores it.
+        memory[0xfffc]=0x34; memory[0xfffd]=0x12;
+        vic::hiddenRAM[0xfffc]=0x78; vic::hiddenRAM[0xfffd]=0x56;
+        memory[0x1234]=0xea;
+        cpu.soft_reset();
+        assert(cpu.emulate(1)==7 && cpu.pc==0x1234);
+        assert(cpu.sp==uint8_t(sp-3) && cpu.fInterruptDisable && cpu.fDecimal);
+        assert(cpu.a==5 && cpu.x==6 && cpu.y==7 && !banking::direction);
+        for (int i=0;i<256;++i) assert(memory[0x100+i]==uint8_t(i^sp));
+        assert(cpu.emulate(1)==2 && cpu.pc==0x1235);
+    }
+    // The reset reads can acknowledge an I/O register. DMA stalls
+    // any of the seven clocks, including the three stack accesses.
+    for (bool sprite:{false,true}) for (int dt=-7;dt<=0;++dt) {
+        prepare();
+        memory[0xd011]=24;
+        memory[0xd015]=sprite;
+        memory[0xd001]=47;
+        unsigned edge=sprite ? 47*vic::lineCycles+vic::spriteStart-3 : 48*vic::lineCycles+11;
+        vic::phase=edge+dt;
+        cpu.pc=0xdc0d;
+        cia::chips[0].flags=1;
+        auto& timer=cia::chips[0].timers[0];
+        timer.count=500;
+        cpu.soft_reset();
+        unsigned clocks=7+(dt==-7 ? 0 : sprite ? 5 : 43);
+        assert(cpu.emulate(1)==clocks && !cia::chips[0].flags);
+        assert(vic::phase==edge+dt+clocks && timer.count==500-clocks);
+    }
+    // The REU owns the bus until transfer completion. Keep the reset
+    // request across short slices even when the interrupted CPU jammed.
+    prepare();
+    memory[cpu.pc]=2;
+    cpu.emulate(1);
+    assert(cpu.jammed);
+    auto sp=cpu.sp;
+    reu::reset(true);
+    reu::write(2,0); reu::write(3,0x30);
+    reu::write(7,3); reu::write(8,0);
+    memory[0x3002]=0xa5;
+    reu::write(1,0x90);
+    cpu.soft_reset();
+    assert(cpu.emulate(2)==2 && reu::active && cpu.sp==sp);
+    assert(cpu.emulate(2)==8 && !reu::active && reu::ram[2]==0xa5);
+    assert(!cpu.jammed && cpu.sp==uint8_t(sp-3));
+    reu::reset(false);
+    puts("Reset bus, stack wrap, interrupt priority, JAM and DMA passed");
+}
+
 static unsigned step(unsigned offset, int op) {
     prepare();
     cpu.emulate(51*63); // pass the line 48 enable latch
@@ -1076,6 +1166,76 @@ static void demo() {
     puts("Bitmap fine scrolling matched 64 PAL frames");
 }
 
+static void vicMaskTests() {
+    // x64sc 3.9, PAL 6569 and NTSC 6567R8. Final write from -6 to
+    // +10 clocks relative to the raster match on line 246. Each entry
+    // gives the stacked PC relative to the end of the instruction.
+    constexpr int none=99;
+    struct Probe { uint8_t op,reg,mask; int pc[17]; };
+    const Probe probes[]={
+        {0x8d,26,0,{4,4,3,3,2,2,1,1,1,1,1,1,1,1,1,1,1}}, // STA
+        {0x8e,26,1,{none,none,none,none,none,none,none,none,0,0,0,0,-3,-3,-4,-4,-5}}, // STX
+        {0x8d,25,1,{4,4,3,3,2,2,1,none,0,0,0,0,-3,-3,-4,-4,-5}},
+        {0xee,26,0,{4,4,3,3,2,2,1,1,1,1,1,1,1,1,1,1,1}}, // INC
+        {0xce,26,1,{none,none,none,none,none,none,none,none,0,0,0,0,0,0,-3,-3,-4}}, // DEC
+        {0xee,25,1,{4,4,3,3,2,2,1,none,0,0,0,0,0,0,-3,-3,-4}},
+        {0x0e,25,1,{4,4,3,3,2,2,1,1,0,0,0,0,0,0,-3,-3,-4}} // ASL
+    };
+    for (auto& p:probes) for (int t=-6;t<=10;++t) for (bool sliced:{false,true}) {
+        prepare();
+        cia::chips[0]={};
+        memory[0xd011]=memory[0xd019]=0;
+        memory[0xd012]=246;
+        memory[0xd01a]=p.mask;
+        vic::hiddenRAM[0xfffe]=0;
+        vic::hiddenRAM[0xffff]=0x30;
+        cpu.sp=255;
+        cpu.a=1;
+        cpu.x=0;
+        cpu.fInterruptDisable=false;
+        vic::phase=246*vic::lineCycles+t-20-((p.op==0x8d || p.op==0x8e) ? 4 : 6);
+        const uint8_t code[]={p.op,p.reg,0xd0};
+        memcpy(memory+0x200a,code,sizeof code);
+        for (unsigned elapsed=0;elapsed<50;) elapsed+=cpu.emulate(sliced ? 1 : 50);
+        int pc=p.pc[t+6];
+        assert(cpu.sp==(pc==none ? 255 : 252));
+        if (pc==none) continue;
+        assert(memory[0x1ff]==0x20 && memory[0x1fe]==13+pc);
+        // A sampled interrupt survives clearing the flag or mask.
+        // ASL at +2 reads before the match and writes zero to bit 0 twice.
+        unsigned status=pc || (p.op==0x0e && t==2) ? 0x81 : p.reg==25 ? 0 : 1;
+        assert(((memory[0xd019]&1)|(vic::irqPending() ? 128 : 0))==status);
+    }
+}
+
+static void penFrameTests() {
+    // x64sc 3.9, 6569 and 6567R8. End STA DDRB at offset t from
+    // line zero. Optionally release PB4 six clocks later.
+    for (int t=-12;t<=2;++t) for (bool release:{false,true})
+    for (bool prior:{false,true}) for (bool sliced:{false,true}) {
+        prepare();
+        memory[0xdc01]=memory[0xdc03]=0;
+        vic::pen.latched=prior;
+        memory[0xd013]=prior ? 0x46 : 0;
+        memory[0xd014]=prior ? 245 : 0;
+        vic::phase=vic::frameCycles+t-6;
+        const uint8_t code[]={
+            0xa9,16,0x8d,3,0xdc,0xa9,uint8_t(release ? 0 : 16),0x8d,3,0xdc,
+            0xad,0x13,0xd0,0x8d,0,0x40,0xad,0x14,0xd0,0x8d,1,0x40,
+            0xad,0x19,0xd0,0x8d,2,0x40,0xa9,8,0x8d,0x19,0xd0
+        };
+        memcpy(memory+cpu.pc,code,sizeof code);
+        for (unsigned elapsed=0;elapsed<60;) elapsed+=cpu.emulate(sliced ? 1 : 60);
+        bool fired=!release || t>=-4;
+        unsigned x=(vic::ntsc ? 0xd5 : 0xd1)+(t==2);
+        unsigned oldX=prior ? 0x46 : 0;
+        assert(memory[0x4000]==(fired && t>=-8 ? x : oldX));
+        assert(memory[0x4001]==(prior && !fired ? 245 : 0));
+        assert(bool(memory[0x4002]&8)==fired);
+        assert(memory[0xd013]==(fired ? x : oldX) && !(memory[0xd019]&8));
+    }
+}
+
 static void lightPenTests() {
     // x64sc 3.9 PAL, synchronized PB4 probe with 0, 2, 12, 32, 34, 44
     // and 46 extra clocks. Raster Y and horizontal X wrap separately.
@@ -1117,7 +1277,7 @@ static void lightPenTests() {
         cpu.emulate(100);
         assert(memory[0xd014]==100 && !vic::irqPending());
         vic::phase=vic::frameCycles-1;
-        cpu.emulate(2);
+        cpu.emulate(4);
         assert(memory[0xd013]==0xd1 && !memory[0xd014] && vic::irqPending());
     }
     prepare();
@@ -1648,6 +1808,930 @@ static void ntscWrapDMATests() {
     puts("NTSC frame wrap passed: 16384 raster reads with sprite DMA");
 }
 
+// x64sc 3.9. CIA1 SDR supplies BRK at DC0C and ICR at DC0D
+// records whether a discarded read saw timer B. Vary the JMP timing
+// relative to BA, then move an NMI through BRK or IRQ entry.
+static void interruptBusTests() {
+    enum { Brk, IRQ, IRQatICR, NMI, NMIatICR, BrkNMI, IRQNMI };
+    const int expirations[]={-10,0,1,2};
+    for (bool sprite:{false,true}) for (int mode=Brk;mode<=IRQNMI;++mode) {
+        bool redirect=mode>=BrkNMI;
+        bool nmi=mode>=NMI;
+        bool cli=mode==IRQ || mode==IRQatICR || mode==IRQNMI;
+        bool atICR=mode==IRQatICR || mode==NMIatICR;
+        int edge=sprite ? vic::lineCycles+(vic::ntsc ? 55 : 54) : 2*vic::lineCycles+11;
+        for (int dt=-7;dt<=2;++dt) for (int j=0;j<(redirect ? 12 : 4);++j)
+        for (bool single:{false,true}) {
+            prepare();
+            memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+            memory[0xd001]=47;
+            vic::hiddenRAM[0xfffa]=vic::hiddenRAM[0xfffe]=0;
+            vic::hiddenRAM[0xfffb]=0xc7;
+            vic::hiddenRAM[0xffff]=0xc6;
+            cia::chips[0]=cia::chips[1]={};
+            auto& timer=cia::chips[nmi];
+            int adj=redirect ? j-1 : expirations[j];
+            timer.write(4,edge+dt-34+(redirect ? adj : 0));
+            timer.write(5,0);
+            if (mode!=Brk) timer.write(13,129);
+            cia::chips[0].write(6,redirect ? 5 : edge+dt-38+adj);
+            cia::chips[0].write(7,0);
+            if (mode==IRQNMI) cia::chips[0].write(13,130);
+            vic::phase=46*vic::lineCycles+24;
+            const uint8_t start[]={0xa9,25,0x8d,14,uint8_t(nmi ? 0xdd : 0xdc),
+                0xa9,25,0x8d,15,0xdc,0xa9,uint8_t(sprite),0x8d,21,0xd0,0xa9,24,0x8d,17,0xd0};
+            auto* p=memory+cpu.pc;
+            memcpy(p,start,sizeof start);
+            p+=sizeof start;
+            int delay=edge+dt-24-24-5;
+            if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+            p+=delay/2;
+            *p++=cli ? 0x58 : 0xea;
+            *p++=0x4c; *p++=atICR ? 13 : 12; *p++=0xdc;
+            for (uint8_t page:{0xc6,0xc7}) {
+                // Read ICR first, then save B/I, return PC and handler page.
+                const uint8_t handler[]={0xad,13,0xdc,0x29,2,0x8d,0,0x40,
+                    0x68,0x29,20,0x8d,1,0x40,0x68,0x8d,2,0x40,0x68,0x8d,3,0x40,
+                    0xa9,page,0x8d,4,0x40,0x4c,27,page};
+                memcpy(memory+(page<<8),handler,sizeof handler);
+            }
+            for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+            // A late NMI stacks C603 after the IRQ handler's first LDA.
+            // An earlier one can preempt BRK or redirect its vector only.
+            bool nested=redirect && dt<=-2 && adj>5;
+            bool first=mode==BrkNMI && adj<=(dt<=0 ? 0 : sprite ? 5 : 43);
+            bool brk=mode==Brk || (mode==BrkNMI && !first && !nested);
+            bool pending=redirect ? !nested && !brk :
+                         (mode==IRQ || mode==NMI || (adj==2 && dt<=-2));
+            assert(memory[0x4000]==(pending ? 2 : 0));
+            assert(memory[0x4001]==(brk ? 20 : cli && !nested ? 0 : 4));
+            assert(memory[0x4002]==(nested ? 3 : brk ? 14 : atICR ? 13 : 12));
+            assert(memory[0x4003]==(nested ? 0xc6 : 0xdc));
+            assert(memory[0x4004]==(nmi ? 0xc7 : 0xc6));
+        }
+    }
+    puts("BRK, IRQ and NMI discarded reads and vector selection during DMA passed");
+}
+
+// x64sc 3.9. Execute a stack opcode from CIA1 SDR so its next
+// byte is ICR. A second RTS case reads ICR via the saved PC instead.
+// For JSR, DDRB supplies the opcode and timer A supplies the address.
+static void stackBusTests() {
+    for (bool sprite:{false,true}) for (int op:{0x08,0x28,0x48,0x68,0x40,0x60,0x20,0x160}) {
+        bool jsr=op==0x20, returnICR=op==0x160;
+        int edge=sprite ? vic::lineCycles+(vic::ntsc ? 55 : 54) : 2*vic::lineCycles+11;
+        for (int dt=jsr ? -9 : -6;dt<=(jsr ? 4 : 2);++dt) {
+            prepare();
+            memory[0xd011]=24;
+            memory[0xd015]=sprite;
+            memory[0xd001]=47;
+            vic::phase=46*vic::lineCycles+30;
+            auto& chip=cia::chips[0];
+            chip={};
+            chip.write(4,255);
+            chip.write(5,jsr ? 0x50 : 0);
+            chip.write(14,17);
+            chip.write(12,uint8_t(op));
+            chip.flags=2;
+            memory[0xdc03]=jsr ? 0x20 : 0;
+            cpu.sp=jsr ? 0xfd : 0xfc;
+            memory[0x1fd]=returnICR ? 13 : op==0x60 ? 0xff : 0x24;
+            memory[0x1fe]=returnICR ? 0xdc : op==0x60 ? 0xc4 : 0;
+            memory[0x1ff]=0xc5;
+            memory[0xc400]=0x60;
+            int pos=returnICR ? 0xc400 : jsr ? 0xdc03 : 0xdc0c;
+            int delay=edge+dt-30-3;
+            auto* p=memory+cpu.pc;
+            if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+            p+=delay/2;
+            *p++=0x4c; *p++=uint8_t(pos); *p++=uint8_t(pos>>8);
+            // DMA may stall the JMP itself. Stop at the opcode boundary.
+            while (cpu.pc>=0x2000 && cpu.pc<0x2100) cpu.emulate(1);
+            assert(cpu.pc==pos);
+            cpu.emulate(1);
+            if (jsr) {
+                // BA shifts the low operand fetch only if it hasn't
+                // completed by the first warning clock.
+                int low=(sprite ? (vic::ntsc ? 166 : 169) : (vic::ntsc ? 145 : 149))-dt;
+                if (dt>=-1) low-=sprite ? 5 : 43;
+                assert(cpu.pc==0x5000+low && cpu.sp==0xfb);
+                assert(memory[0x1fd]==0xdc && memory[0x1fc]==5);
+                continue;
+            }
+            bool push=op==8 || op==0x48, pull=op==0x28 || op==0x68;
+            assert(cpu.pc==(returnICR ? 0xdc0e : push || pull ? 0xdc0d : 0xc500));
+            assert(cpu.sp==(push ? 0xfb : pull ? 0xfd : op==0x40 ? 0xff : 0xfe));
+            assert(!(chip.flags&2));
+            // The monitor resumes with LDA DC04. A push can complete
+            // during BA warning, saving a clock at offset -2.
+            cpu.pc=0xc700;
+            memory[0xc700]=0xad; memory[0xc701]=4; memory[0xc702]=0xdc;
+            cpu.emulate(1);
+            int count=sprite ? (vic::ntsc ? 153 : 156) : (vic::ntsc ? 94 : 98);
+            assert(cpu.a==count-dt+(push ? 3+(dt==-2) : pull ? 2 : 0));
+        }
+    }
+    puts("Stack dummy reads, RTS return fetch and JSR operand timing passed");
+}
+
+// x64sc 3.9. Stop before fetching the target opcode to distinguish
+// the branch's discarded reads from the next instruction's fetch.
+static void branchIOTests() {
+    // BPL ($10) comes from the TOD hour or the low byte of timer A.
+    // The offset comes from SDR or the high byte of the stopped timer.
+    struct CIAProbe { int pos,offset; bool clears; };
+    const CIAProbe cases[]={
+        {0x4b,4,true}, {0xfb,4,true},       // fall-through reads ICR
+        {0xf4,23,true}, {0xf4,22,false},    // forward carry to $0D or $0C
+        {0x04,-9,true}, {0x04,-10,false}    // backward carry to $FD or $FC
+    };
+    for (int id:{0,1}) for (auto t:cases) for (bool taken:{false,true}) {
+        prepare();
+        auto& chip=cia::chips[id];
+        chip={};
+        chip.flags=2;
+        chip.write(11,0x10);
+        chip.write(12,uint8_t(t.offset));
+        chip.timers[0].count=0x10|(uint8_t(t.offset)<<8);
+        cpu.pc=0xdc00+256*id+t.pos;
+        cpu.fNegative=!taken;
+        int next=cpu.pc+2, target=next+(taken ? t.offset : 0);
+        assert(cpu.emulate(1)==unsigned(2+taken+((next>>8)!=(target>>8))));
+        assert(cpu.pc==target && chip.flags==(taken && t.clears ? 0 : 2));
+    }
+    // A VIC register mirror supplies each instruction. Reading D01E
+    // clears the collision bits but leaves the interrupt flag latched.
+    // In the last case D01E supplies the offset even for untaken BPL.
+    struct VICProbe { int pos,offset; bool clears; };
+    const VICProbe vicCases[]={{0xd01c,4,true},{0xd0dc,48,true},{0xd0d0,76,true},
+                               {0xd0d0,75,false},{0xd01d,3,true}};
+    for (auto t:vicCases) for (bool taken:{false,true}) {
+        prepare();
+        cpu.pc=t.pos;
+        cpu.fNegative=!taken;
+        memory[t.pos&0xd03f]=0x10;
+        memory[(t.pos+1)&0xd03f]=t.offset;
+        memory[0xd01e]=3;
+        memory[0xd019]=4;
+        cpu.emulate(1);
+        assert(cpu.pc==t.pos+2+(taken ? t.offset : 0));
+        assert(memory[0xd01e]==((taken || t.pos==0xd01d) && t.clears ? 0 : 3));
+        assert(memory[0xd019]&4);
+    }
+    puts("CIA and VIC branch operand and dummy reads passed");
+}
+
+// x64sc 3.9. FNV-1a over the stacked I bit and return PC (low, high).
+// BVC stays on the page, crosses forward or crosses backward. BVS
+// falls through. The timer sweeps vary both branch and underflow time.
+static void branchPollTests() {
+    enum { TimerIRQ, TimerNMI, RasterIRQ };
+    struct Sweep { int clocks,source; uint8_t sprites; uint32_t hashes[4]; };
+    const Sweep sweeps[]={
+        {63,0,  0,{0x8cc08c7bu,0x63c1b102u,0x2c819202u,0x6d5a906eu}},
+        {63,0,  1,{0x69af6e4fu,0x3bffcadau,0xbba72aaau,0x640625b6u}},
+        {63,1,  0,{0x8cc08c7bu,0x63c1b102u,0x2c819202u,0x6d5a906eu}},
+        {63,1,  1,{0x69af6e4fu,0x3bffcadau,0xbba72aaau,0x640625b6u}},
+        {63,2,  0,{0x54b460d0u,0x28b70e3du,0x38dab5bfu,0x918bbaa3u}},
+        {63,2,  4,{0x54b460d0u,0x28b70e3du,0x38dab5bfu,0x918bbaa3u}},
+        {63,2,  8,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+        {63,2, 16,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+        {63,2,255,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+        {65,0,  0,{0x9ec560cfu,0x6116d9f2u,0xc65dc1cau,0x9423936eu}},
+        {65,0,  1,{0x33bbb9f8u,0x063a685du,0x341e8cedu,0x9f74fcf9u}},
+        {65,1,  0,{0x9ec560cfu,0x6116d9f2u,0xc65dc1cau,0x9423936eu}},
+        {65,1,  1,{0x33bbb9f8u,0x063a685du,0x341e8cedu,0x9f74fcf9u}},
+        {65,2,  0,{0x54b460d0u,0x28b70e3du,0x38dab5bfu,0x918bbaa3u}},
+        {65,2,  4,{0x6414e14cu,0xb3eeb2f7u,0xb09e158du,0xf2e9b585u}},
+        {65,2,  8,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+        {65,2, 16,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+        {65,2,255,{0xa0a3ab87u,0x73cba317u,0xb241b4d9u,0x44025285u}},
+    };
+    const int positions[]={0xc440,0xc4f0,0xc510,0xc440};
+    const int offsets[]={-3,-1,0,1,3};
+    for (const auto& s:sweeps) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        bool raster=s.source==RasterIRQ;
+        int edge=2*s.clocks+(raster ? 0 : 11);
+        if (s.sprites) {
+            edge=s.clocks+(vic::ntsc ? 55 : 54);
+            for (int mask=s.sprites;!(mask&1);mask>>=1) edge+=2;
+        }
+        for (int m=0;m<4;++m) for (bool single:{false,true}) {
+            uint32_t hash=2166136261u;
+            for (int dt=-7;dt<=2;++dt) for (int j=0;j<(raster ? 1 : 5);++j) {
+                prepare();
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd012]=48;
+                for (int i=0;i<8;++i) memory[0xd001+2*i]=47;
+                vic::hiddenRAM[0xfffa]=vic::hiddenRAM[0xfffe]=0;
+                vic::hiddenRAM[0xfffb]=vic::hiddenRAM[0xffff]=0xc6;
+                cia::chips[0]=cia::chips[1]={};
+                bool nmi=s.source==TimerNMI;
+                auto& timer=cia::chips[nmi];
+                timer.write(4,edge-33+(raster ? 0 : offsets[j]));
+                timer.write(5,0);
+                if (!raster) timer.write(13,129);
+                vic::phase=46*s.clocks+24;
+                // Match the probe's PC even if an interrupt beats the JMP.
+                cpu.pc=0xc079;
+                memset(memory+cpu.pc,0xea,0xc600-cpu.pc);
+                auto* p=memory+cpu.pc;
+                auto store=[&](uint8_t value,int addr) {
+                    *p++=0xa9; *p++=value; *p++=0x8d;
+                    *p++=uint8_t(addr); *p++=uint8_t(addr>>8);
+                };
+                store(25,nmi ? 0xdd0e : 0xdc0e);
+                store(s.sprites,0xd015);
+                store(24,0xd011);
+                store(1,0xd019);
+                store(raster,0xd01a);
+                *p++=0xb8; *p++=0x58; // CLV, CLI
+                int delay=edge+dt-24-34-3;
+                if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+                p+=delay/2;
+                int pos=positions[m];
+                *p++=0x4c; *p++=uint8_t(pos); *p++=uint8_t(pos>>8);
+                memory[pos]=m==3 ? 0x70 : 0x50;
+                memory[pos+1]=m==2 ? 0xc0 : 0x20;
+                const uint8_t handler[]={0x68,0x29,4,0x8d,0,0x40,0x68,0x8d,1,0x40,
+                                         0x68,0x8d,2,0x40,0x4c,14,0xc6};
+                memcpy(memory+0xc600,handler,sizeof handler);
+                memset(memory+0x4000,0,3);
+                for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+                for (int k=0;k<3;++k) hash=(hash^memory[0x4000+k])*16777619u;
+            }
+            assert(hash==s.hashes[m]);
+        }
+    }
+    puts("Branch IRQ and NMI timing across pages and DMA stalls passed");
+}
+
+// x64sc 3.9. Hash the stacked I bit and return PC (low, high), or
+// three zero bytes when masked. Columns: SEI, PLP clearing/setting I,
+// RTI clearing/setting I. RTI returns to C500 instead of the C400 stream.
+static void maskPollTests() {
+    struct Sweep { int clocks; bool raster; uint8_t sprites; uint32_t hashes[5]; };
+    const Sweep sweeps[]={
+        {63,0,  0,{0x13da8e0fu,0x551305a2u,0x4413adeeu,0x6cdb01c6u,0x75be6439u}},
+        {63,0,  1,{0xcb26d3ddu,0x551305a2u,0xf6f5a548u,0x6cdb01c6u,0x606efc2fu}},
+        {63,1,  0,{0x3080331du,0xa254a959u,0x3f382833u,0x5a1ccd2eu,0xd1c50327u}},
+        {63,1,  4,{0x3080331du,0xa254a959u,0x3f382833u,0x5a1ccd2eu,0xd1c50327u}},
+        {63,1,  8,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+        {63,1, 16,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+        {63,1,255,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+        {65,0,  0,{0x03f8cb01u,0x551305a2u,0x693fb794u,0x6cdb01c6u,0x3ce2247bu}},
+        {65,0,  1,{0xc54414fbu,0x551305a2u,0xb93d449eu,0x6cdb01c6u,0x4aca1b59u}},
+        {65,1,  0,{0x3080331du,0xa254a959u,0x3f382833u,0x5a1ccd2eu,0xd1c50327u}},
+        {65,1,  4,{0x34d1ad6du,0x331341d3u,0x07e5c97fu,0x1d6d5700u,0x1585b713u}},
+        {65,1,  8,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+        {65,1, 16,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+        {65,1,255,{0x5b37ece0u,0xfcfa99e3u,0x23aa0687u,0x76c51990u,0xce5b7d6bu}},
+    };
+    const uint8_t ops[]={0x78,0x28,0x28,0x40,0x40};
+    const int offsets[]={-5,-2,-1,0,1,3};
+    for (const auto& s:sweeps) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        int edge=2*s.clocks+(s.raster ? 0 : 11);
+        if (s.sprites) {
+            edge=s.clocks+(vic::ntsc ? 55 : 54);
+            for (int mask=s.sprites;!(mask&1);mask>>=1) edge+=2;
+        }
+        for (int m=0;m<5;++m) for (bool single:{false,true}) {
+            uint32_t hash=2166136261u;
+            for (int dt=-7;dt<=(s.raster ? 3 : 2);++dt)
+            for (int j=0;j<(s.raster ? 1 : 6);++j) {
+                prepare();
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd012]=s.raster ? 48 : 0;
+                for (int i=0;i<8;++i) memory[0xd001+2*i]=47;
+                vic::hiddenRAM[0xfffe]=0;
+                vic::hiddenRAM[0xffff]=0xc6;
+                cia::chips[0]={};
+                auto& cia1=cia::chips[0];
+                cia1.write(4,edge-33+(s.raster ? 0 : offsets[j]));
+                cia1.write(5,0);
+                if (!s.raster) cia1.write(13,129);
+                vic::phase=46*s.clocks+24;
+                cpu.sp=0xfc;
+                memory[0x1fd]=(m&1) ? 32 : 36;
+                memory[0x1fe]=0;
+                memory[0x1ff]=0xc5;
+                // Preserve the probe addresses for IRQs before JMP C400.
+                cpu.pc=s.raster ? 0xc077 : 0xc062;
+                memset(memory+cpu.pc,0xea,0xc600-cpu.pc);
+                auto* p=memory+cpu.pc;
+                auto store=[&](uint8_t value,int addr) {
+                    *p++=0xa9; *p++=value; *p++=0x8d;
+                    *p++=uint8_t(addr); *p++=uint8_t(addr>>8);
+                };
+                store(25,0xdc0e);
+                store(s.sprites,0xd015);
+                if (s.raster) { store(1,0xd019); store(1,0xd01a); }
+                else store(24,0xd011);
+                *p++=(m&1) ? 0xea : 0x58;
+                int delay=edge+dt-24-(s.raster ? 26 : 20)-3;
+                if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+                p+=delay/2;
+                *p++=0x4c; *p++=0; *p++=0xc4;
+                memory[0xc400]=ops[m];
+                for (int end:{0xc430,0xc530}) {
+                    memory[end]=0x4c;
+                    memory[end+1]=0x30;
+                    memory[end+2]=uint8_t(end>>8);
+                }
+                const uint8_t handler[]={0x68,0x29,4,0x8d,0,0x40,0x68,0x8d,1,0x40,
+                                         0x68,0x8d,2,0x40,0x4c,14,0xc6};
+                memcpy(memory+0xc600,handler,sizeof handler);
+                memset(memory+0x4000,0,3);
+                for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+                for (int k=0;k<3;++k) hash=(hash^memory[0x4000+k])*16777619u;
+            }
+            assert(hash==s.hashes[m]);
+        }
+    }
+    puts("SEI, PLP and RTI polling during bad-line and sprite DMA passed");
+}
+
+// x64sc 3.9. Read DC0D before carrying into DD0D. Move CLI and
+// the indexed instruction across BA while CIA1 timer A expires.
+static void indexedIRQTests() {
+    for (int op:{0xbd,0xb1,0x9d,0x91,0xfe,0x1c}) for (bool sprite:{false,true})
+    for (int dt=-4;dt<=3;++dt) for (int adj:{-4,-2,-1,0,1}) for (bool single:{false,true}) {
+        prepare();
+        memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+        memory[0xd001]=47;
+        vic::hiddenRAM[0xfffe]=0;
+        vic::hiddenRAM[0xffff]=0xc6;
+        int edge=sprite ? vic::lineCycles+(vic::ntsc ? 55 : 54) : 2*vic::lineCycles+11;
+        cia::chips[0]=cia::chips[1]={};
+        auto& cia1=cia::chips[0];
+        cia1.write(4,edge-33+adj);
+        cia1.write(5,0);
+        cia1.write(13,129);
+        memory[2]=0xed;
+        memory[3]=0xdc;
+        vic::phase=46*vic::lineCycles+24;
+        const uint8_t start[]={0xa9,25,0x8d,14,0xdc,0xa9,uint8_t(sprite),0x8d,21,0xd0,
+            0xa9,24,0x8d,17,0xd0,0xa2,32,0xa0,32,0xa9,0};
+        auto* p=memory+cpu.pc;
+        memcpy(p,start,sizeof start);
+        p+=sizeof start;
+        int delay=edge+dt-24-24-2;
+        if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+        p+=delay/2;
+        *p++=0x58;
+        int pc=int(p-memory);
+        bool indirect=op==0xb1 || op==0x91;
+        *p++=uint8_t(op);
+        if (indirect) *p++=2;
+        else { *p++=0xed; *p++=0xdc; }
+        const uint8_t handler[]={0x68,0x68,0x8d,0,0x40,0x68,0x8d,1,0x40,
+            0xad,13,0xdc,0x8d,2,0x40,0x4c,15,0xc6};
+        memcpy(memory+0xc600,handler,sizeof handler);
+        memset(memory+0x4000,0,3);
+        for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+        bool before=dt==1; // CLI's last clock was stalled
+        bool lastRead=dt==-4 && !indirect;
+        bool late=lastRead && adj==1;
+        int expected=pc+(indirect ? 2 : 3);
+        if (before) expected=pc;
+        else if (late) expected+=op==0x9d;
+        else if (op==0xfe || (lastRead && op!=0x9d)) expected=0;
+        assert(memory[0x4000]+256*memory[0x4001]==expected);
+        assert(memory[0x4002]==(before || late ? 129 : 0));
+    }
+    puts("Indexed CIA reads, stalled CLI and IRQ polling passed");
+}
+
+static void indexedIOTests() {
+    // x64sc: crossing from D3FE into SID reads a mirror of D01E.
+    // It clears the sprite collision bits but leaves the IRQ latched.
+    for (int op:{0xbd,0xb9,0xb1,0xbe,0xbc,0xbf,0xb3,0xbb,0x1c,0x9d,0x99,0x91,
+                 0x1e,0xfe,0x1f,0x13,0x1b,0x9f}) for (int lo:{0xfd,0xfe}) {
+        prepare();
+        memory[0xd01e]=3;
+        memory[0xd019]=4;
+        cpu.x=cpu.y=cpu.a=32;
+        memory[2]=uint8_t(lo);
+        memory[3]=0xd3;
+        memory[cpu.pc]=uint8_t(op);
+        memory[cpu.pc+1]=(op&0x1f)==0x11 || (op&0x1f)==0x13 ? 2 : uint8_t(lo);
+        memory[cpu.pc+2]=0xd3;
+        cpu.emulate(1);
+        assert(memory[0xd01e]==(lo==0xfe ? 0 : 3) && (memory[0xd019]&4));
+    }
+    // Action Replay clocks IO1 from the VIC bus before the IO2 data
+    // read. The same final address without a carry leaves bank 0 selected.
+    assert(cart::hardware==cart::Normal && cart::rom.empty());
+    cart::hardware=cart::ActionReplay;
+    cart::rom.resize(4*16384);
+    for (bool cross:{false,true}) for (int bank=1;bank<=3;++bank) {
+        prepare();
+        vic::phase=vic::lineCycles+20;
+        memory[0x3fff]=uint8_t(bank<<3);
+        cart::rom[0x1f0d]=0x55;
+        cart::rom[bank*16384+0x1f0d]=uint8_t(0xa0+bank);
+        cpu.x=cross ? 16 : 0;
+        memory[cpu.pc]=0xbd;
+        memory[cpu.pc+1]=cross ? 0xfd : 13;
+        memory[cpu.pc+2]=cross ? 0xde : 0xdf;
+        cpu.emulate(1);
+        assert(cart::bank==unsigned(cross ? bank : 0));
+        assert(cpu.a==(cross ? 0xa0+bank : 0x55));
+    }
+    cart::hardware=cart::Normal;
+    cart::rom.clear();
+    cart::reset();
+    puts("Indexed VIC collision and Action Replay bank reads passed");
+}
+
+// x64sc 3.9. Time the store relative to BA falling on line 47
+// (sprite 0) or 48 (bad line). At -3 the provisional read stalls.
+// At -4 the write finishes during the warning, before the next fetch.
+static void dmaStoreTests() {
+    struct Pattern { uint8_t a,index; bool icr; int first,last; };
+    const Pattern patterns[]={{0xf3,0x73,false,-8,5},{0x6b,0x77,false,-5,0},{0xf3,0x73,true,-5,2}};
+    for (auto s:patterns) for (int op:{0x93,0x9b,0x9c,0x9e,0x9f})
+    for (bool sprite:{false,true}) for (bool cross:{false,true})
+    for (int dt=s.first;dt<=s.last;++dt) for (bool single:{false,true}) {
+        prepare();
+        memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+        memory[0xd001]=47;
+        memory[0xd012]=48;
+        cia::chips[0]={};
+        auto& cia1=cia::chips[0];
+        cia1.write(4,s.icr ? 24 : 255);
+        cia1.write(5,0);
+        int base=s.icr ? (cross ? 0xdced : 0xdc0d) : (cross ? 0x5ef0 : 0x5e20);
+        memory[2]=uint8_t(base);
+        memory[3]=uint8_t(base>>8);
+        int lo=(base+32)&255;
+        if (!s.icr) for (int page=0x40;page<0x80;++page) memory[page*256+lo]=0xaa;
+        vic::phase=46*vic::lineCycles+24;
+        int edge=sprite ? vic::lineCycles+(vic::ntsc ? 55 : 54) : 2*vic::lineCycles+11;
+        const uint8_t start[]={0xa9,uint8_t(s.icr ? 25 : 17),0x8d,14,0xdc,
+            0xa9,uint8_t(sprite),0x8d,21,0xd0,0xa9,24,0x8d,17,0xd0,0xa2,0xfd,0x9a};
+        auto* p=memory+cpu.pc;
+        memcpy(p,start,sizeof start);
+        p+=sizeof start;
+        // AHX (zp),Y takes an extra clock to fetch the pointer.
+        int delay=edge+dt-24-22-6-(op==0x93);
+        if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+        p+=delay/2;
+        *p++=0xa9; *p++=s.a;
+        *p++=0xa2; *p++=op==0x9c ? 32 : s.index;
+        *p++=0xa0; *p++=op==0x9c ? s.index : 32;
+        *p++=uint8_t(op);
+        if (op==0x93) *p++=2;
+        else { *p++=uint8_t(base); *p++=uint8_t(base>>8); }
+        *p++=0xad; *p++=s.icr ? 13 : 4; *p++=0xdc;
+        for (unsigned elapsed=0;elapsed<220;) elapsed+=cpu.emulate(single ? 1 : 220);
+        assert(cpu.sp==(op==0x9b ? (s.a&s.index) : 0xfd));
+        if (s.icr) {
+            // The provisional read clears CIA1 even when the final
+            // write goes to a different page.
+            assert(cpu.a==0);
+            continue;
+        }
+        int timer=sprite ? (vic::ntsc ? 154 : 157) : (vic::ntsc ? 95 : 99);
+        assert(cpu.a==timer-dt+(dt==-4));
+        int raw=(op==0x9c || op==0x9e) ? s.index : s.a&s.index;
+        int masked=raw&0x5f;
+        int dest=cross ? masked : 0x5e;
+        for (int page=0x40;page<0x80;++page)
+            assert(memory[page*256+lo]==(page==dest ? (dt==-3 ? raw : masked) : 0xaa));
+    }
+    puts("AHX, SHX, SHY and TAS during bad-line and sprite DMA passed");
+}
+
+// x64sc 3.9. Start the RMW from seven clocks before BA falls through
+// four clocks after. Hash the register reads in start-clock order for INC,
+// ASL abs,X, ASL and DEC abs,X. The indexed reads also touch I/O.
+static void dmaRMWTests() {
+    struct Sweep { int clocks; uint8_t sprite; uint16_t reg; uint32_t hashes[4]; };
+    const Sweep sweeps[]={
+        {63,0,0xd019,{0xeda403c9u,0xeda403c9u,0x43800729u,0x43800729u}},
+        {63,0,0xd012,{0x52569841u,0x52569841u,0x93e11501u,0x93e11501u}},
+        {63,0,0xd011,{0xd4c00636u,0x77d08521u,0x45564339u,0xed2b20cau}},
+        {63,0,0xdc04,{0x52569841u,0x52569841u,0xc47cebcbu,0x9b70ebe0u}},
+        {63,0,0xdc0e,{0x3050fa9du,0x3050fa9du,0x1281076du,0x1f1d16ddu}},
+        {63,0,0xdc0d,{0x7a89e2d1u,0xee11c3d1u,0xcf61b2b1u,0xcf61b2b1u}},
+        {63,1,0xd019,{0xb9280800u,0x9e2223a0u,0x2ff17242u,0x2ff17242u}},
+        {63,1,0xd012,{0xfe044602u,0xed88e70cu,0x1f571572u,0x1f571572u}},
+        {63,1,0xd011,{0x10278c06u,0xf489ede2u,0xdec94832u,0x9b8d2afeu}},
+        {63,1,0xdc04,{0xfe044602u,0xfe044602u,0xdb0aff50u,0x707f8ecdu}},
+        {63,1,0xdc0e,{0x4630fc92u,0x4630fc92u,0xb8d28c8eu,0x340d58e2u}},
+        {63,1,0xdc0d,{0xf04f6a3cu,0xc9ce063cu,0x11365d28u,0x11365d28u}},
+        {65,0,0xd019,{0xdfdf2bc5u,0xdfdf2bc5u,0x38834abdu,0x38834abdu}},
+        {65,0,0xd012,{0x0f611931u,0x0f611931u,0xeca9bf59u,0xeca9bf59u}},
+        {65,0,0xd011,{0x28c86cc9u,0x53700e61u,0x6afdec2du,0x8031ed02u}},
+        {65,0,0xdc04,{0x0f611931u,0x0f611931u,0x28090083u,0xafee5970u}},
+        {65,0,0xdc0e,{0x915d45f1u,0x915d45f1u,0x40acb38du,0xbefb5a71u}},
+        {65,0,0xdc0d,{0xa72cc4c1u,0x1ab4a5c1u,0x5657c36du,0x5657c36du}},
+        {65,1,0xd019,{0xa369bd74u,0x152b8cf4u,0x5a85bdfcu,0x5a85bdfcu}},
+        {65,1,0xd012,{0xb4602860u,0xe0017b0au,0x94195738u,0x94195738u}},
+        {65,1,0xd011,{0x929151d2u,0xf5932f80u,0x124307ecu,0x1ce3eabeu}},
+        {65,1,0xdc04,{0xb4602860u,0xb4602860u,0xc33ffdd2u,0x19cdd391u}},
+        {65,1,0xdc0e,{0x2a06cd4du,0x2a06cd4du,0x5f35686du,0x9d51defdu}},
+        {65,1,0xdc0d,{0x70bf7e2bu,0xfd379d2bu,0x0787b95bu,0x0787b95bu}},
+    };
+    const uint8_t ops[]={0xee,0x1e,0x0e,0xde};
+    for (const auto& s:sweeps) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        int edge=s.sprite ? s.clocks+(vic::ntsc ? 55 : 54) : 2*s.clocks+11;
+        for (int i=0;i<4;++i) for (bool single:{false,true}) {
+            uint32_t hash=2166136261u;
+            for (int dt=-7;dt<=4;++dt) {
+                prepare();
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd001]=47;
+                // With target 50, writing the old raster value back to
+                // D012 can trigger a match before the modified write.
+                memory[0xd012]=i<2 ? 48 : 50;
+                cia::chips[0]={};
+                auto& cia1=cia::chips[0];
+                cia1.write(4,s.reg==0xdc0d ? edge-33 : 255);
+                cia1.write(5,0);
+                cia1.write(13,129);
+                vic::phase=46*s.clocks+24;
+                const uint8_t start[]={0xa9,17,0x8d,14,0xdc,0xa9,s.sprite,0x8d,21,0xd0,
+                    0xa9,24,0x8d,17,0xd0,0xa9,15,0x8d,25,0xd0,0xa9,1,0x8d,26,0xd0,
+                    0xa2,uint8_t(i>=2)};
+                auto* p=memory+cpu.pc;
+                memcpy(p,start,sizeof start);
+                p+=sizeof start;
+                // Align the effective read, allowing for the indexed dummy read.
+                int delay=edge+dt-24-32-1-(i&1);
+                if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+                p+=delay/2; // prepare() fills the program area with NOPs
+                auto emit=[&](uint8_t op,int addr) {
+                    *p++=op; *p++=uint8_t(addr); *p++=uint8_t(addr>>8);
+                };
+                emit(ops[i],s.reg-(i==3));
+                int dest=0x4000;
+                for (int addr:{0xdc04,0xd012,0xd019,0xdc0d,0xdc0e,0xd011,0xdc04,0xd019}) {
+                    emit(0xad,addr);
+                    emit(0x8d,dest++);
+                }
+                if (i>=2) {
+                    // Force a reload to observe the timer latch after both writes.
+                    *p++=0xa9; *p++=16;
+                    emit(0x8d,0xdc0e);
+                    *p++=0xea;
+                    for (int addr:{0xdc04,0xdc05}) {
+                        emit(0xad,addr);
+                        emit(0x8d,dest++);
+                    }
+                }
+                for (unsigned elapsed=0;elapsed<350;) elapsed+=cpu.emulate(single ? 1 : 350);
+                for (int j=0x4000;j<dest;++j) hash=(hash^memory[j])*16777619u;
+            }
+            assert(hash==s.hashes[i]);
+        }
+    }
+    puts("VIC and CIA read-modify-write timing during bad-line and sprite DMA passed");
+}
+
+// x64sc 3.9. Hash the same eight I/O samples as dmaRMWTests, plus
+// A and the pushed status. Exercise SLO/RLA/SRE/RRA/DCP/ISC in
+// binary mode, then RRA/ISC in decimal mode with indirect and Y
+// addressing. The Y cases cross from page DB to DC.
+static void combinedRMWTests() {
+    struct Probe { uint8_t op; uint32_t pal,ntsc; };
+    const Probe probes[]={
+        {0x0f,0xc8e3ce1eu,0x557ed93eu},
+        {0x1f,0xb4183855u,0xde0cd848u},
+        {0x2f,0xae4044a0u,0x697051c2u},
+        {0x3f,0x8e38382bu,0xe60d7168u},
+        {0x4f,0x1be8c8e8u,0xc8a85ddbu},
+        {0x5f,0x4967ec6bu,0xe7f0894du},
+        {0x6f,0x89006c0eu,0x2722ca0bu},
+        {0x7f,0xfcbe3a1du,0x64dac03du},
+        {0xcf,0x3eeb45d8u,0x2e145189u},
+        {0xdf,0x993aa5bfu,0x0aa10347u},
+        {0xef,0x13ef38edu,0xd16343cdu},
+        {0xff,0xd4c763deu,0x65e48e73u},
+        {0x63,0x23715bfeu,0xd29e6d65u},
+        {0x73,0x23715bfeu,0xd29e6d65u},
+        {0x7b,0x23715bfeu,0xd29e6d65u},
+        {0xe3,0x8b580872u,0xbe2d2b14u},
+        {0xf3,0x8b580872u,0xbe2d2b14u},
+        {0xfb,0x8b580872u,0xbe2d2b14u},
+    };
+    for (auto probe:probes) for (bool single:{false,true}) {
+        uint32_t hash=2166136261u;
+        int mode=probe.op&31;
+        bool decimal=mode!=15 && mode!=31;
+        for (uint8_t sprite:{0,1}) for (int reg:{0xd019,0xdc04,0xdc0d}) {
+            if (decimal && reg==0xd019) continue;
+            int edge=sprite ? vic::lineCycles+(vic::ntsc ? 55 : 54) : 2*vic::lineCycles+11;
+            for (int dt=decimal ? -5 : -7;dt<=(decimal ? 2 : 4);++dt) {
+                prepare();
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd001]=47;
+                memory[0xd012]=48;
+                cia::chips[0]={};
+                auto& cia1=cia::chips[0];
+                cia1.write(4,reg==0xdc0d ? edge-33 : 255);
+                cia1.write(5,0);
+                cia1.write(13,129);
+                int base=reg-((mode==19 || mode==27) ? 16 : 0);
+                memory[2]=uint8_t(base);
+                memory[3]=uint8_t(base>>8);
+                cpu.y=16;
+                vic::phase=46*vic::lineCycles+24+(decimal ? 12 : 0);
+                const uint8_t start[]={0xa9,17,0x8d,14,0xdc,0xa9,sprite,0x8d,21,0xd0,
+                    0xa9,24,0x8d,17,0xd0,0xa9,15,0x8d,25,0xd0,0xa9,1,0x8d,26,0xd0,0xa2,0};
+                auto* p=memory+cpu.pc;
+                memcpy(p,start,sizeof start);
+                p+=sizeof start;
+                int extra=decimal ? (mode==27 ? 13 : 14) : (mode==31);
+                int delay=edge+dt-24-32-1-extra-8;
+                if (delay&1) { *p++=0x24; *p++=2; delay-=3; }
+                p+=delay/2;
+                *p++=0xb8; *p++=0x38; *p++=decimal ? 0xf8 : 0xd8; // CLV, SEC, SED/CLD
+                *p++=0xa9; *p++=0x59;
+                auto emit=[&](uint8_t op,int addr) {
+                    *p++=op; *p++=uint8_t(addr); *p++=uint8_t(addr>>8);
+                };
+                if (mode==3 || mode==19) { *p++=probe.op; *p++=2; }
+                else emit(probe.op,base);
+                *p++=0x08; emit(0x8d,0x4008); // PHP, STA
+                *p++=0x68; emit(0x8d,0x4009); // PLA, STA
+                int dest=0x4000;
+                for (int addr:{0xdc04,0xd012,0xd019,0xdc0d,0xdc0e,0xd011,0xdc04,0xd019}) {
+                    emit(0xad,addr);
+                    emit(0x8d,dest++);
+                }
+                for (unsigned elapsed=0;elapsed<350;) elapsed+=cpu.emulate(single ? 1 : 350);
+                if (mode==31 && reg==0xdc0d && dt>=-1) {
+                    // SingleStepTests shows two reads of the same address.
+                    // The first clears ICR, so the ALU sees zero. VICE
+                    // reports the pending flags here. Verify on hardware.
+                    static const uint8_t accum[]={0x59,1,0x59,0xd9,0,0,0x59,0x58};
+                    static const uint8_t flags[]={0x34,0x34,0x34,0xb4,0,0,0x34,0x35};
+                    assert(memory[0x4008]==accum[probe.op>>5]);
+                    assert(memory[0x4009]==flags[probe.op>>5]);
+                    continue;
+                }
+                for (int j=0x4000;j<0x400a;++j) hash=(hash^memory[j])*16777619u;
+            }
+        }
+        assert(hash==(vic::ntsc ? probe.ntsc : probe.pal));
+    }
+    puts("Undocumented RMW timing, accumulator and flags passed");
+}
+
+// x64sc 3.9. Timer A starts on line 46, clock 30. Line 48 is a
+// bad line. Trigger raster IRQ there or on the following line. BIT
+// shifts the NOP stream by three clocks to cover both read phases.
+static void badLineIRQTests() {
+    // Thresholds are the first timer values where the handler reads
+    // line 48/49, sees the VIC request, or misses the CIA underflow.
+    // Without sprites, limit caps the stacked PC and stall marks the
+    // first timer affected by the display fetch. With sprites, steps
+    // lists each timer value where the stacked PC advances one byte.
+    struct Sweep {
+        int clocks;
+        uint8_t target;
+        bool shift;
+        int line48,line49,vicOn,ciaOff,limit,stall;
+        uint8_t sprites=0;
+        int steps[14]={};
+    };
+    const Sweep sweeps[]={
+        {63,48,0,85,171, 85,169,38,171},
+        {63,48,1,85,171, 85,168,36,171},
+        {63,49,0,85,102, 94,171,48,106},
+        {63,49,1,85,101, 93,171,46,105},
+        {65,48,0,86,171, 85,171,40,171},
+        {65,48,1,85,171, 85,171,38,171},
+        {65,49,0,86,108,100,171,51,110},
+        {65,49,1,85,107, 99,171,49,109},
+        // Sprites start on line 47. Compare full DMA with the first,
+        // last, or six middle channels disabled.
+        {63,49,0,78,78,78,178,0,0,255,{80,82,84}},
+        {63,49,0,78,91,82,178,0,0,129,{80,82,84,91,93,95,97,104,154,156}},
+        {63,49,0,78,78,78,178,0,0,127,{80,82,84,103}},
+        {63,49,0,78,78,78,178,0,0,254,{80,82,84,86,148}},
+        {63,49,1,78,78,78,178,0,0,255,{79,81,83,104}},
+        {63,49,1,78,92,81,178,0,0,129,{79,81,83,90,92,94,96,98,153,155,157}},
+        {63,49,1,78,78,78,178,0,0,127,{79,81,83,102,104}},
+        {63,49,1,78,78,78,178,0,0,254,{79,81,83,85,104,149}},
+        {65,49,0,78,78,78,178,0,0,255,{80,82,84,86,107,152}},
+        {65,49,0,80,101,84,178,0,0,129,{80,82,84,86,93,95,97,99,101,108,158,160,162}},
+        {65,49,0,78,80,78,178,0,0,127,{80,82,84,86,105,107,152}},
+        {65,49,0,78,82,78,178,0,0,254,{80,82,84,86,88,107,152,154}},
+        {65,49,1,78,79,78,178,0,0,255,{79,81,83,85,87,108}},
+        {65,49,1,81,100,85,178,0,0,129,{79,81,83,85,87,94,96,98,100,107,152,159,161,163}},
+        {65,49,1,78,81,78,178,0,0,127,{79,81,83,85,87,106,108}},
+        {65,49,1,78,83,78,178,0,0,254,{79,81,83,85,87,89,108,153}},
+    };
+    for (const auto& s:sweeps) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        int first=s.sprites ? 78 : 85, last=s.sprites ? 177 : 170;
+        for (int timer=first;timer<=last;++timer) for (bool single:{false,true}) {
+            prepare();
+            memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+            memory[0xd012]=s.target;
+            if (s.sprites) for (int i=0;i<8;++i) memory[0xd001+2*i]=47;
+            vic::hiddenRAM[0xfffe]=0;
+            vic::hiddenRAM[0xffff]=0xc6;
+            cia::chips[0]={};
+            auto& cia1=cia::chips[0];
+            cia1.write(4,timer);
+            cia1.write(5,0);
+            cia1.write(13,129);
+            vic::phase=46*vic::lineCycles+24;
+            const uint8_t start[]={0xa9,25,0x8d,14,0xdc,0xa9,s.sprites,0x8d,21,0xd0};
+            const uint8_t display[]={0xa9,24,0x8d,17,0xd0,
+                0xa9,15,0x8d,25,0xd0,0xa9,1,0x8d,26,0xd0,0x58,0x24,2};
+            const uint8_t jump[]={0x4c,0,0xc4};
+            const uint8_t handler[]={0xad,18,0xd0,0x8d,0,0x40,0xad,25,0xd0,0x29,129,0x8d,1,0x40,
+                0xad,13,0xdc,0x29,129,0x8d,2,0x40,0x68,0x68,0x8d,3,0x40,0x68,0x8d,4,0x40,0x4c,31,0xc6};
+            auto* code=memory+cpu.pc;
+            size_t length=s.sprites ? sizeof start : 5;
+            memcpy(code,start,length);
+            memcpy(code+length,display,sizeof display);
+            memcpy(code+length+sizeof display-(s.shift ? 0 : 2),jump,sizeof jump);
+            memset(memory+0xc400,0xea,512);
+            memcpy(memory+0xc600,handler,sizeof handler);
+            memset(memory+0x4000,0,5);
+            for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+            assert(memory[0x4000]==47+(timer>=s.line48)+(timer>=s.line49));
+            assert(memory[0x4001]==(timer>=s.vicOn ? 129 : 0));
+            assert(memory[0x4002]==(timer<s.ciaOff ? 129 : 0));
+            int pc;
+            if (s.sprites) {
+                pc=s.shift ? 25 : 27;
+                for (int step:s.steps) if (step && timer>=step) ++pc;
+            } else {
+                // Three BA warning clocks and 40 fetch clocks.
+                int lost=std::clamp(timer-s.stall+1,0,43);
+                pc=std::min(s.limit,(timer-18-3*s.shift-lost)/2);
+            }
+            assert(memory[0x4003]==pc && memory[0x4004]==0xc4);
+        }
+    }
+    puts("Bad-line and sprite DMA with competing CIA and raster IRQs passed");
+}
+
+// x64sc 3.9. CIA2 timer A interrupts the NOP stream at C400, IRQ
+// handler at C500, or BRK entry. Hash the stacked B/I bits, PC low,
+// PC high and CIA2 ICR bits 7/0 captured by the NMI handler at C600.
+// A zero BRK offset selects the raster IRQ on line 248. The second
+// group places BRK one or five clocks before BA falls, using BIT
+// on NTSC to shift the instruction stream by three clocks.
+static void dmaNMITests() {
+    struct Sweep { int clocks; uint8_t sprites,brk; bool shift; int first,last; uint32_t hash; };
+    const Sweep sweeps[]={
+        {63,  0, 0,0,148,178,0x2d14c3b9u},
+        {63,  4, 0,0,148,178,0xa94b3555u},
+        {63,  8, 0,0,148,178,0x49c2bb5eu},
+        {63,255, 0,0,148,178,0xcdd154a2u},
+        {63,  0,64,0,148,178,0xb3129840u},
+        {63,  4,64,0,148,178,0xd020815au},
+        {63,  8,64,0,148,178,0xf58550f9u},
+        {63,255,64,0,148,178,0x5e2676f0u},
+        {65,  0, 0,0,148,178,0x92f06436u},
+        {65,  4, 0,0,148,178,0x95b21e4au},
+        {65,  8, 0,0,148,178,0x7d7ee3d7u},
+        {65,255, 0,0,148,178,0x23144818u},
+        {65,  0,64,0,148,178,0xb3129840u},
+        {65,  4,64,0,148,178,0xf58550f9u},
+        {65,  8,64,0,148,178,0x62149068u},
+        {65,255,64,0,148,178,0x5868debcu},
+        {63,  1,63,0,143,177,0x55936354u},
+        {63,  4,65,0,143,177,0x9ccd3704u},
+        {63,  8,66,0,143,177,0x9c6ed750u},
+        {63,255,63,0,143,177,0x956c8678u},
+        {63,  1,61,0,143,177,0x8a1c96f0u},
+        {63,  4,63,0,143,177,0xf64a81adu},
+        {63,  8,64,0,143,177,0x64ba2b1cu},
+        {63,255,61,0,143,177,0xa0de1218u},
+        {65,  1,64,1,143,177,0x592b5ebbu},
+        {65,  4,66,1,143,177,0x10976eadu},
+        {65,  8,67,1,143,177,0xcf6c1e2cu},
+        {65,255,64,1,143,177,0x1a78ae38u},
+        {65,  1,62,1,143,177,0x8ef120bbu},
+        {65,  4,64,1,143,177,0x39b4ef9bu},
+        {65,  8,65,1,143,177,0xf7e9d9f1u},
+        {65,255,62,1,143,177,0x195c7394u},
+    };
+    for (const auto& s:sweeps) for (bool single:{false,true}) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        uint32_t hash=2166136261u;
+        for (int timer=s.first;timer<=s.last;++timer) {
+            prepare();
+            memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+            memory[0xd012]=248;
+            for (int i=0;i<8;++i) memory[0xd001+2*i]=247;
+            vic::hiddenRAM[0xfffa]=vic::hiddenRAM[0xfffe]=0;
+            vic::hiddenRAM[0xfffb]=0xc6;
+            vic::hiddenRAM[0xffff]=0xc5;
+            cia::chips[0]=cia::chips[1]={};
+            auto& cia2=cia::chips[1];
+            cia2.write(4,timer);
+            cia2.write(5,0);
+            cia2.write(13,129);
+            vic::phase=245*vic::lineCycles+24;
+            const uint8_t start[]={0xa9,25,0x8d,14,0xdd,0xa9,s.sprites,0x8d,21,0xd0,
+                0xa9,15,0x8d,25,0xd0,0xa9,uint8_t(!s.brk),0x8d,26,0xd0,0x58,0x24,2};
+            const uint8_t jump[]={0x4c,0,0xc4};
+            const uint8_t handler[]={0x68,0x29,20,0x8d,0,0x40,0x68,0x8d,1,0x40,
+                0x68,0x8d,2,0x40,0xad,13,0xdd,0x29,129,0x8d,3,0x40,0x4c,22,0xc6};
+            memcpy(memory+cpu.pc,start,sizeof start);
+            memcpy(memory+cpu.pc+sizeof start-(s.shift ? 0 : 2),jump,sizeof jump);
+            memset(memory+0xc400,0xea,512);
+            if (s.brk) memory[0xc400+s.brk]=0;
+            memcpy(memory+0xc600,handler,sizeof handler);
+            memset(memory+0x4000,0,4);
+            for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+            assert(memory[0x4003]==129);
+            for (int i=0;i<4;++i) hash=(hash^memory[0x4000+i])*16777619u;
+        }
+        assert(hash==s.hash);
+    }
+    puts("CIA2 NMI timing during raster IRQ, BRK and sprite DMA passed");
+}
+
+// x64sc 3.9, raster IRQ on line 248 and a one-shot CIA1 timer.
+// The optional BIT shifts the NOP stream three clocks relative to DMA.
+// Steps are timer values where the saved PC advances by one byte.
+static void dmaIRQTests() {
+    struct Sweep { int clocks; uint8_t sprites; bool shift; int firstRaster,steps[9]; };
+    const Sweep sweeps[]={
+        {63,  0,0,145,{146,148,150,152,154,156}},
+        {63,  4,0,145,{146,148,150,152}},
+        {63,  8,0,145,{146,148,150,152}},
+        {63, 16,0,145,{146,148,150,152,154}},
+        {63,255,0,145,{146}},
+        {63,  1,1,145,{147,154,156}},
+        {63,  2,1,145,{147,149,156}},
+        {63,  4,1,145,{147,149,151}},
+        {63,  8,1,145,{147,149,151,153}},
+        {63, 16,1,145,{147,149,151,153,155}},
+        {63, 32,1,145,{147,149,151,153,155,157}},
+        {63,255,1,145,{147}},
+        {65,  0,0,150,{146,148,150,152,154,156,158,160,162}},
+        {65,  4,0,146,{146,148,150,152,154,156,163}},
+        {65,  8,0,146,{146,148,150,152,154,156,158}},
+        {65, 16,0,148,{146,148,150,152,154,156,158,160}},
+        {65,255,0,145,{146,148,150,152}},
+        {65,  1,1,145,{147,149,151,158,160,162}},
+        {65,  2,1,145,{147,149,151,153,160,162}},
+        {65,  4,1,145,{147,149,151,153,155,162}},
+        {65,  8,1,147,{147,149,151,153,155,157}},
+        {65, 16,1,149,{147,149,151,153,155,157,159}},
+        {65, 32,1,151,{147,149,151,153,155,157,159,161}},
+        {65,255,1,145,{147,149,151}},
+    };
+    for (auto& s:sweeps) {
+        if (s.clocks!=int(vic::lineCycles)) continue;
+        for (int timer=145;timer<=(s.shift ? 168 : 175);++timer) {
+            int pc=s.shift ? 62 : 63;
+            for (int step:s.steps) if (step && timer>=step) ++pc;
+            // PAL sprite 2 releases the bus at the line boundary. In this
+            // window VICE stacks C442 for CIA alone and C443 for raster
+            // alone, but C443 together. Keep the earlier request pending
+            // hardware verification and check both sources independently.
+            bool overlap=s.clocks==63 && s.sprites==4 && !s.shift && timer>=152 && timer<=156;
+            for (int sources=overlap ? 1 : 3;sources<=3;++sources) for (bool single:{false,true}) {
+                prepare();
+                memory[0xd011]=memory[0xd015]=memory[0xd019]=memory[0xd01a]=0;
+                memory[0xd012]=248;
+                for (int i=0;i<8;++i) memory[0xd001+2*i]=247;
+                vic::hiddenRAM[0xfffe]=0;
+                vic::hiddenRAM[0xffff]=0xc6;
+                cia::chips[0]={};
+                auto& cia1=cia::chips[0];
+                cia1.write(4,timer);
+                cia1.write(5,0);
+                if (sources&2) cia1.write(13,129);
+                vic::phase=245*vic::lineCycles+24;
+                const uint8_t start[]={0xa9,25,0x8d,14,0xdc,0xa9,s.sprites,0x8d,21,0xd0,
+                    0xa9,15,0x8d,25,0xd0,0xa9,uint8_t(sources&1),0x8d,26,0xd0,
+                    0x58,0x24,2};
+                const uint8_t jump[]={0x4c,0,0xc4};
+                const uint8_t handler[]={0xad,25,0xd0,0x29,129,0x8d,0,0x40,
+                    0xad,13,0xdc,0x29,129,0x8d,1,0x40,0x68,0x68,0x8d,2,0x40,
+                    0x68,0x8d,3,0x40,0x4c,25,0xc6};
+                memcpy(memory+cpu.pc,start,sizeof start);
+                memcpy(memory+cpu.pc+sizeof start-(s.shift ? 0 : 2),jump,sizeof jump);
+                memset(memory+0xc400,0xea,512);
+                memcpy(memory+0xc600,handler,sizeof handler);
+                for (unsigned elapsed=0;elapsed<300;) elapsed+=cpu.emulate(single ? 1 : 300);
+                int expected=overlap && (sources&2) ? 66 : pc;
+                assert(memory[0x4002]==expected && memory[0x4003]==0xc4);
+                assert(memory[0x4000]==(timer<s.firstRaster ? 0 : sources&1 ? 129 : 1));
+                assert(memory[0x4001]==(sources&2 ? 129 : 1));
+            }
+        }
+    }
+    puts("Sprite DMA, raster IRQ and CIA timer overlap checks passed");
+}
+
 // x64sc 3.9. Two solid sprites first overlap on line 248. The IRQ
 // handler saves the interrupted PC, VIC status, CIA status and sprite bits.
 // Compare continuous execution with a host return after every instruction.
@@ -1911,6 +2995,22 @@ int main() {
     }
     dmaDelay();
     extendedColor();
+    resetBusTests();
+    interruptBusTests();
+    stackBusTests();
+    branchIOTests();
+    branchPollTests();
+    maskPollTests();
+    indexedIRQTests();
+    indexedIOTests();
+    dmaStoreTests();
+    dmaRMWTests();
+    combinedRMWTests();
+    badLineIRQTests();
+    dmaNMITests();
+    dmaIRQTests();
+    vicMaskTests();
+    penFrameTests();
     lightPenTests();
     reloadTests();
     revisionTests();
@@ -2014,6 +3114,8 @@ int main() {
     // STA $1800 must leave the serial port unchanged until cycle four.
     std::vector<uint8_t> blank(683*256);
     drive::mount(blank.data(),dos1541Rom);
+    drive::balance=7LL*machine::clockHz;
+    drive::catchUp(); // Finish reset before installing the test program.
     drive::processor.pc=0x200;
     drive::processor.a=8;
     drive::ram[0x200]=0x8d;
@@ -2034,6 +3136,22 @@ int main() {
     collisionIRQTests();
     ntscReuseTests();
     ntscWrapDMATests();
+    resetBusTests();
+    interruptBusTests();
+    stackBusTests();
+    branchIOTests();
+    branchPollTests();
+    maskPollTests();
+    indexedIRQTests();
+    indexedIOTests();
+    dmaStoreTests();
+    dmaRMWTests();
+    combinedRMWTests();
+    badLineIRQTests();
+    dmaNMITests();
+    dmaIRQTests();
+    vicMaskTests();
+    penFrameTests();
     ntscPenTests();
     ntscSpriteWrapTests();
     for (unsigned i=0;i<8;++i) {

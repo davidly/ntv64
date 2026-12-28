@@ -11,7 +11,7 @@ struct MOS_6502
     void trace_state( void );                           // trace the registers
     const char * render_operation( uint16_t address );  // return a string with the disassembled instruction at address
     void end_emulation( void );                         // the emulator returns at the start of the next instruction
-    void soft_reset( void );                            // sets pc to contents of 0xfffc, the 6502 reset vector
+    void soft_reset() { resetStep=1; jammed=false; }           // request reset at the next CPU boundary
 
     uint8_t a;
     uint8_t x;
@@ -23,17 +23,16 @@ struct MOS_6502
     bool fNegative, fOverflow, fUnused, fDecimal, fInterruptDisable, fZero, fCarry;
 
     // CLI, SEI and PLP update I after the interrupt polling point.
-    bool polledIRQ=false;
+    bool polledIRQ=false, deferVicIRQ=false;
     bool oldMask=false, useOldMask=false, deferTimerIRQ=false;
     bool jammed=false;
-    void irq(bool nmi=false);
-    void power_on()
-    {
-        polledIRQ=useOldMask=deferTimerIRQ=false;
-        jammed=false;
-        pc = memory[ 0xfffc ] | ( memory[ 0xfffd ] << 8 );
-        fInterruptDisable = true; // the only flag with a defined value on reset
-    } //powerOn
+    bool nmiPending=false;
+    void power_on() {
+        sp=0;
+        pc=0;
+        soft_reset();
+        emulate(1); // complete reset before exposing the first instruction
+    }
 
     const char * render_flags()
     {
@@ -51,6 +50,9 @@ struct MOS_6502
     } //render_flags
 
   private:
+    void interruptEntry(unsigned& cycles,bool software,bool nmi);
+    uint8_t resetStep=0, resetLow=0;
+    void resetEntry(unsigned& cycles);
     void undocumented(uint8_t op,unsigned& cycles);
     void op_pop_pf( void );
     void op_bit( uint8_t val );
