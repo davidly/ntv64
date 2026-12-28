@@ -1,8 +1,88 @@
 # VICE-testprogs e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-# State, CPU clocks and path relative to checkout. PAL, original CIA, optional VIC revision.
+# State, CPU clocks and path relative to checkout. PAL, original CIA, optional VIC revision or 6526A.
 pass 10000000 C64/bankio/bankio.prg
 pass 500000 C64/carts/ef-test/ef_test.crt
 pass 8000000 C64/openio/gauntlet.prg
+pass 16000000 CIA/CIA-AcountsB/cmp-b-counts-a-new.prg 6526A
+pass 16000000 CIA/cia-timer/cia-timer-alt-newcias.prg 6526A
+pass 16000000 CIA/cia-timer/cia-timer-newcias.prg 6526A
+pass 120000000 CIA/ciavarious/cia15.prg
+pass 16000000 CIA/ciavarious/cia3anew.prg 6526A
+pass 16000000 CIA/ciavarious/cia3new.prg 6526A
+pass 16000000 CIA/ciavarious/cia4new.prg 6526A
+pass 16000000 CIA/ciavarious/cia8new.prg 6526A
+pass 16000000 CIA/irqdelay/irqdelay-cia1-4-new.prg 6526A
+pass 16000000 CIA/irqdelay/irqdelay-cia1-oneshot-4-new.prg 6526A
+pass 16000000 CIA/irqdelay/irqdelay-new.prg 6526A
+pass 16000000 CIA/irqdelay/irqdelay-oneshot-new.prg 6526A
+pass 16000000 CIA/irqdelay/irqdelay2-new.prg 6526A
+pass 16000000 CIA/shiftregister/cia-icr-test-continues-new.prg 6526A
+pass 16000000 CIA/shiftregister/cia-icr-test-oneshot-new.prg 6526A
+pass 16000000 CIA/shiftregister/cia-sdr-delay.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-0.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-19.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-1_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-3.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-39.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-4_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-0.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-19.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-1_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-3.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-39.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-4_7f.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-test2-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-0.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-19.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-1_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-3.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-39.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-4_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-0.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-19.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-1_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-3.prg
+pass 16000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-39.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-4_7f.prg
+pass 150000000 CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-test2-0_7f.prg
+pass 16000000 CIA/shiftregister/cia-sdr-init.prg
+pass 16000000 CIA/shiftregister/cia-sdr-load.prg
+pass 16000000 CIA/shiftregister/cia-sp-test-continues-new.prg 6526A
+pass 16000000 CIA/shiftregister/cia-sp-test-oneshot-new.prg 6526A
+pass 16000000 CIA/timerbasics/test_new.prg 6526A
+pass 16000000 CIA/timerbasics/timer_new.prg 6526A
+pass 16000000 CIA/timerbasics/timer_test1_new.prg 6526A
+pass 16000000 CIA/tod/1alarm.prg
+pass 16000000 CIA/tod/4tod.prg
+pass 120000000 CIA/tod/4todcia1.prg
+pass 16000000 CIA/tod/5tod.prg
+pass 16000000 CIA/tod/6tod.prg
+pass 16000000 CIA/tod/alarm-cond.prg
+pass 16000000 CIA/tod/alarm-cond2.prg
+pass 16000000 CIA/tod/alarm.prg
+pass 120000000 CIA/tod/fix-hour.prg
+pass 120000000 CIA/tod/fix-min.prg
+pass 120000000 CIA/tod/fix-sec.prg
+pass 120000000 CIA/tod/fix-tsec.prg
+pass 16000000 CIA/tod/frogger.prg
+pass 16000000 CIA/tod/hammerfist0.prg
+pass 16000000 CIA/tod/hammerfist1.prg
+pass 16000000 CIA/tod/hour-test.prg
+pass 120000000 CIA/tod/hzsync0.prg
+pass 120000000 CIA/tod/hzsync1.prg
+pass 120000000 CIA/tod/hzsync2.prg
+pass 120000000 CIA/tod/hzsync3.prg
+pass 120000000 CIA/tod/hzsync4.prg
+pass 120000000 CIA/tod/hzsync5.prg
+pass 120000000 CIA/tod/hzsync6.prg
+pass 16000000 CIA/tod/powerup.prg
+pass 16000000 CIA/tod/read-latch.prg
+pass 120000000 CIA/tod/stability.prg
+pass 16000000 CIA/tod/write-stop.prg
 pass 100000000 CIA/CIA-AcountsB/cia-b-counts-a.prg
 pass 100000000 CIA/CIA-AcountsB/cmp-b-counts-a-old.prg
 pass 15000000 CIA/cia-timer/cia-timer-alt-oldcias.prg
@@ -100,6 +180,22 @@ pass 100000000 REU/misc/twoblocks-auto.prg
 pass 100000000 REU/misc/wheels.prg
 pass 7000000 REU/ramlink/reuverify512k.prg
 pass 100000000 REU/reutiming/reutiming.prg
+pass 12000000 SID/envelope/lft-adsr-test.prg
+pass 12000000 SID/envelope/testADSRDelayBug.prg
+pass 12000000 SID/envelope/testFlip00toFF.prg
+pass 12000000 SID/envelope/testFlipFFto00.prg
+pass 12000000 SID/osc3-wave0/osc3-wave0.prg
+pass 12000000 SID/osc_topbit/osc_topbit_test_noise_old.prg
+pass 12000000 SID/osc_topbit/osc_topbit_test_pulse_old.prg
+pass 12000000 SID/osc_topbit/osc_topbit_test_triangle_old.prg
+pass 12000000 SID/oscinit/allinit.prg
+pass 12000000 SID/oscinit/noiseinit.prg
+pass 12000000 SID/oscinit/oscinit.prg
+pass 12000000 SID/resid-test/envdelay.prg
+pass 12000000 SID/resid-test/envrate.prg
+pass 12000000 SID/resid-test/envsustain.prg
+pass 12000000 SID/resid-test/envtime.prg
+pass 12000000 SID/ringmod/ringmodtest.prg
 pass 5500000 SID/busvalue/busvalue.prg
 pass 9000000 SID/env_test/env_test_adra_1.prg
 pass 9000000 SID/env_test/env_test_adra_2.prg
@@ -262,3 +358,12 @@ pass 160000000 drive/viavarious/viavarious2.d64#VIA13-2
 pass 160000000 drive/viavarious/viavarious2.d64#VIA14-2
 pass 12000000 drive/diskchange/disk1.d64#POLLWP
 pass 15000000 drive/inertia/drive-emu-check.d64
+pass 20000000 drive/openbus/openbus.prg
+pass 20000000 drive/openbus/openbus2.prg
+pass 20000000 drive/interrupts/timera.prg
+pass 20000000 drive/interrupts/watchdog.prg
+pass 20000000 drive/selftest/selftest.prg
+pass 80000000 drive/iecdelay/iec-bus-delay-auto.prg
+pass 200000000 drive/readtest/bitnax.d64
+pass 6000000 drive/writeprotect/writer.prg
+pass 130000000 drive/format/format.d64#FORMAT

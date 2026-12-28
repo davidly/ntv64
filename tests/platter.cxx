@@ -1,0 +1,143 @@
+#include <cassert>
+#include <fstream>
+#include "drive.hxx"
+
+uint8_t memory[65536];
+
+static D64 mountDisk() {
+    D64 disk;
+    std::ifstream file("platter.d64",std::ios::binary);
+    assert(disk.mountFile(file,"platter.d64"));
+    return disk;
+}
+
+static void rawTiming() {
+    using namespace drive;
+    // Four consecutive bytes select four speeds. Check the SO pin
+    // immediately before and on each byte boundary, including wrap.
+    rawDisk=true;
+    spinning=halftrack=36;
+    auto& track=rawTracks[34];
+    track.data={0x55,0x23,0x7e,0x42};
+    track.speeds={0xe4};
+    write(0x1c00,4);
+    write(0x1c0c,0xee);
+    for (int i=0;i<8;++i) {
+        processor.fOverflow=false;
+        advance(31-2*(i%4));
+        assert(!processor.fOverflow);
+        advance(1);
+        assert(processor.fOverflow && read(0x1c01)==track.data[i%4]);
+    }
+    // A fastloader can stop and restart the spindle between bits.
+    advance(13);
+    write(0x1c00,0);
+    advance(100);
+    write(0x1c00,4);
+    processor.fOverflow=false;
+    advance(18);
+    assert(!processor.fOverflow);
+    advance(1);
+    assert(processor.fOverflow && byte==0x55);
+}
+
+int main() {
+    using namespace drive;
+    rawTiming();
+    auto disk=mountDisk();
+    insert(disk.rawImage(),&disk);
+    auto stale=mountDisk();
+    std::vector<uint8_t> blank(disk.rawImage(),disk.rawImage()+683*256);
+    unsigned base=0;
+    for (unsigned t=1;t<=35;++t) {
+        unsigned count=sectors(t);
+        if (t==1 || t==18 || t==25 || t==35) {
+            unsigned zone=t==1?3:t==18?2:t==25?1:0;
+            unsigned period=32-2*zone;
+            halftrack=t*2;
+            position=phase=0;
+            write(0x1c00,4|(zone<<5));
+            advance(5*period-1);
+            assert(position==4 && sync);
+            advance(1);
+            assert(!sync && position==5 && byte==0x52);
+            // Exercise the last sector, adjacent to the track wrap.
+            auto& track=tracks[t];
+            unsigned start=track.size()*(count-1)/count;
+            uint8_t block[260]={7};
+            for (unsigned j=1;j<=256;++j) {
+                block[j]=uint8_t(j+t);
+                block[257]^=block[j];
+            }
+            std::vector<uint8_t> stream(5,255);
+            encode(stream,block,260);
+            enum Action { exchange, stopMotor, stepAway, uninterrupted };
+            auto send=[&](Action action) {
+                position=start+23;
+                phase=0;
+                write(0x1c0c,0xce);
+                unsigned port=4|(zone<<5);
+                if (action==exchange) insert(disk.rawImage(),&disk);
+                if (action==stopMotor) {
+                    write(0x1c00,0);
+                    write(0x1c00,port);
+                }
+                if (action==stepAway) {
+                    write(0x1c02,0x6f);
+                    write(0x1c00,port|1);
+                    write(0x1c00,port);
+                    assert(halftrack==2*t);
+                }
+                for (auto b:stream) {
+                    write(0x1c01,b);
+                    advance(period);
+                }
+                write(0x1c0c,0xee);
+            };
+            auto old=track;
+            auto prior=mountDisk();
+            for (Action action:{exchange,stopMotor,stepAway}) {
+                send(action);
+                assert(track==old);
+                auto unchanged=mountDisk();
+                assert(std::equal(prior.rawImage(),prior.rawImage()+683*256,unchanged.rawImage()));
+            }
+            advance(16000); // allow the head to settle before a fresh gate
+            send(uninterrupted);
+            std::copy(stream.begin(),stream.end(),old.begin()+start+24);
+            assert(track==old);
+            auto saved=mountDisk();
+            unsigned offset=(base+count-1)*256;
+            for (unsigned j=0;j<683*256;++j)
+                assert(saved.rawImage()[j]==(j>=offset && j<offset+256 ?
+                       block[j-offset+1] : prior.rawImage()[j]));
+        }
+        base+=count;
+    }
+    // Calibration followed by a corrupt track, then a valid first
+    // track and a disk exchange. Neither can publish a partial format.
+    auto before=mountDisk();
+    auto firstTrack=tracks[1];
+    halftrack=writeHead=2;
+    position=0;
+    output.assign(firstTrack.size(),0x55);
+    std::fill_n(output.begin(),4000,255);
+    finishWrite();
+    assert(format.next==1);
+    output=firstTrack;
+    output[5]=0; // illegal header GCR
+    finishWrite();
+    assert(format.next==1 && format.image.empty());
+    output=firstTrack;
+    finishWrite();
+    assert(format.next==2 && format.image.size()==21*256);
+    insert(disk.rawImage(),&disk);
+    assert(!format.next && format.image.empty());
+    assert(stale.publishFormat(blank)!=0);
+    blank[357*256+4]=0; // invalid free count
+    assert(disk.publishFormat(blank)!=0);
+    auto after=mountDisk();
+    assert(std::equal(before.rawImage(),before.rawImage()+683*256,after.rawImage()));
+    puts("1541 interrupted format, invalid metadata and stale format checks passed");
+    puts("1541 variable-rate byte timing, interrupted writes and four density zones passed");
+}

@@ -40,6 +40,8 @@ struct Chip {
     Timer timers[2];
     // Timer A supplies two half-clocks per output bit. One more
     // byte can wait in SDR while the current byte shifts out.
+    unsigned cntLowHistory=0;
+    bool restartFlag=false;
     unsigned serialClocks=0, serialDelay=0;
     bool serialQueued=false;
     uint8_t sdr=0,serialShift=0;
@@ -69,6 +71,12 @@ struct Chip {
     }
     void writeSerial() {
         if (!(timers[0].control&64)) return;
+        // A byte can be reloaded after its last data bit, even
+        // before the final return to idle.
+        if (serialClocks==1 && !serialQueued) {
+            cnt=true;
+            serialClocks=0;
+        }
         if (serialClocks && serialClocks<16) serialQueued=true;
         else serialClocks=16;
     }
@@ -88,7 +96,7 @@ struct Chip {
     // clock when masking can still cancel a new interrupt.
     unsigned ackClocks=0;
     unsigned icrBit7Clocks=0;
-    bool nmiReady() const { return edge && (!original || !delay); }
+    bool nmiReady() const { return edge && !delay; }
     bool irqSampled() const { return asserted && !delay; }
     void update() {
         if (!asserted && (flags&mask)) asserted=edge=true;
@@ -99,7 +107,7 @@ struct Chip {
         deferNmi=false;
         icrBit7Clocks=icrBit7Clocks>cycles ? icrBit7Clocks-cycles : 0;
         // Skip quiet clocks when B is idle and A cannot reach zero.
-        if (!cntEdge && !serialDelay && !b.stages && !b.load && !(b.control&1) && !a.load &&
+        if (!serialOutput() && !cntEdge && !serialDelay && !b.stages && !b.load && !(b.control&1) && !a.load &&
             ((!a.stages && !(a.control&1)) ||
              (a.stages==3 && (a.control&33)==1 && a.count>cycles))) {
             if (a.stages) a.count-=cycles;
@@ -110,13 +118,17 @@ struct Chip {
         }
         for (unsigned i=0;i<cycles;++i) {
             if (delay) --delay;
+            cntLowHistory=cntLowHistory*2+!cnt;
             unsigned mode=(b.control>>5)&3;
             if (serialDelay && !--serialDelay) flags|=8;
             if (a.clock((a.control&32) ? cntEdge : true)) {
                 flags|=1;
                 // The final data bit goes out on the falling edge.
-                // The completion flag follows after three chip clocks.
-                if (serialClocks) {
+                // The flag follows four clocks later. VICE SDR sweeps
+                // show an extra half-period at latch 2. A zero latch
+                // triggers timer IRQs but cannot clock out a byte.
+                if (a.latch && serialClocks) {
+                    if (serialClocks==2) serialDelay=a.latch==2 ? 7:4;
                     if (serialClocks==16) serialShift=sdr;
                     cnt=serialClocks&1;
                     if (!cnt) {
@@ -124,8 +136,8 @@ struct Chip {
                         serialShift<<=1;
                     }
                 }
-                if (serialClocks==2) serialDelay=3;
-                if (serialClocks && !--serialClocks) {
+
+                if (a.latch && serialClocks && !--serialClocks) {
                     if (serialQueued) serialClocks=16;
                     serialQueued=false;
                 }
@@ -153,7 +165,7 @@ struct Chip {
             // interrupt bit. A second read one clock later can see $80.
             if (icrBit7Clocks==1) status|=128;
             icrBit7Clocks=(original && delay) ? 2:0;
-            if (original && delay==1) deferNmi=true;
+            if (delay==1) deferNmi=true;
             if (delay==2) edge=false;
             asserted=false;
             delay=0;
@@ -181,10 +193,28 @@ struct Chip {
             update();
         } else if (reg>=14) {
             if (reg==14 && serialOutput()!=bool(value&64)) {
+                if (serialOutput()) {
+                    // The two SDR/ICR measurements distinguish an IRQ
+                    // on abort from one on switching back to output.
+                    // Keep the recent active-low CNT samples, newest
+                    // first, to resolve the two edges of each pulse.
+                    auto latch=timers[0].latch;
+                    unsigned h=(cntLowHistory*2+!cnt)>>(latch==2 ? 3:0);
+                    bool shifting=serialClocks>1 || (latch==2 && !serialDelay);
+                    restartFlag=(h&0x18) || ((h&7)==3 && shifting)
+                                || (!latch && serialClocks);
+                    bool started=serialClocks<15 || (cntLowHistory&8);
+                    if (serialClocks && (!latch || (serialClocks>1 && started)))
+                        serialDelay=4;
+                } else {
+                    serialDelay=restartFlag ? 4:0;
+                    restartFlag=false;
+                }
+                cntLowHistory=0;
                 cnt=sp=true;
                 cntEdge=false;
                 received=serialShift=0;
-                serialClocks=serialDelay=0;
+                serialClocks=0;
                 serialQueued=false;
             }
             timers[reg-14].configure(value);

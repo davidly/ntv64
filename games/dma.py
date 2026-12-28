@@ -2,7 +2,7 @@
 from pathlib import Path
 
 
-def build(name, shift=None, rmw=None, mask=0):
+def build(name, shift=None, rmw=None, mask=0, animate=False, change=None):
     """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
     code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
 
@@ -43,7 +43,16 @@ def build(name, shift=None, rmw=None, mask=0):
     branch(loop)
     emit('ad 00 dd 29 fc 09 02 8d 00 dd')  # VIC bank 1
     store(0x16,8)
-    if rmw is not None:
+    if change:
+        reg, clock = change
+        for i in range(2):
+            store(2*i, 120+6*i)
+            store(2*i+1,60)
+            store(0x27+i,2+5*i)
+        store(0x25,5)
+        store(0x26,1)
+        emit('a9 80 8d f8 43 8d f9 43')
+    elif rmw is not None:
         for i in range(8):
             store(1+2*i,50)
     emit('4c 00 c2')
@@ -54,6 +63,9 @@ def build(name, shift=None, rmw=None, mask=0):
     store(0x18,8)
     initial = 0x3a if rmw == 0xee else 0x3c
     store(0x11,initial if shift is not None else 0x3b)
+    if animate:
+        # Advance the fine scroll once per frame before the raster lock.
+        emit("ad 16 d0 18 69 01 29 07 09 08 8d 16 d0")
     align = len(code)
     emit('ea ad 12 d0')
     delay(58)
@@ -69,7 +81,18 @@ def build(name, shift=None, rmw=None, mask=0):
         code.extend([0x4c,wait&255,0xc2])
 
     # Arrive on line 50 after cycle 18.
-    if rmw is not None:
+    if change:
+        # Target line 61 after two bad lines and two sprite DMA slots.
+        store(0x15,3)
+        delay(11*63-18-86-7+clock-12)
+        store(reg,{0x16:0,0x27:1}.get(reg,3))
+        emit('4c 00 c4')
+        code.extend(bytes(1024-len(code)))
+        delay(60)
+        store(reg,{0x16:8,0x27:2}.get(reg,0))
+        delay(800)
+        store(0x15,0)
+    elif rmw is not None:
         # Enabling sprites before alignment also matches Y on line 306
         # and introduces unrelated stalls during the raster lock.
         store(0x15,mask)

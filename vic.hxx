@@ -353,6 +353,7 @@ struct Pipeline {
     int skipped=0,unavailable=0;
     uint8_t busInk=0;
     Cell cells[40]{};
+    uint8_t bitmapBackground=0;
     uint8_t graphics[40]{};
     int fetched=0,latched=0,current=-1,bit=8;
 
@@ -451,10 +452,15 @@ struct Pipeline {
             if (!vertical) closed=false;
         }
         if (x>=0 && x<320 && (x&7)==(h&7)) {
+            // Fine scrolling exposes the previous matrix color until
+            // the first byte enters the high-resolution bitmap shifter.
+            if (display || !vertical)
+                bitmapBackground=display && x/8>=skipped ? cells[x/8-skipped].code&15 : 0;
             current=x/8;
             bit=0;
         }
         int color=memory[0xd021]&15;
+        if (x>=0 && current<0 && (memory[0xd011]&0x60)==0x20 && !(h&16)) color=bitmapBackground;
         if (!vertical && bit<8 && current>=0 && current<fetched)
             color=decode(display && current>=skipped ? cells[current-skipped] : Cell{},graphics[current],bit);
         if (bit<8) ++bit;
@@ -631,7 +637,17 @@ inline uint8_t floatingBus(unsigned cycles) {
 // Offsets are relative to the first dot of the CPU store cycle.
 inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
     if (!capture && !rasterEnabled()) return;
-    if (address>=0xd020 && address<=0xd02e) {
+    if (address>=0xd025 && address<=0xd02e && elapsed>1) {
+        // The sprite pipeline samples color four dots before border
+        // color. On the 8565 the first affected dot is light gray.
+        if (mos8565) {
+            beforeAccess(elapsed-1,4);
+            auto old=memory[address];
+            memory[address]=15;
+            beforeAccess(elapsed-1,5);
+            memory[address]=old;
+        } else beforeAccess(elapsed-1,5);
+    } else if (address>=0xd020 && address<=0xd02e) {
         // The first dot retains the previous color on a 6569. On an
         // 8565 only pixels selecting the written register turn gray.
         if (mos8565) {
@@ -664,7 +680,7 @@ inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
             memory[address]=old;
         } else beforeAccess(elapsed);
     } else if (address==0xd01c) {
-        beforeAccess(elapsed,mos8565 ? 6 : 7);
+        beforeAccess(elapsed,mos8565 ? 2 : 3);
         for (int i=0;i<8;++i) {
             auto& sh=pipe.shift[i];
             if ((value^memory[address])&(1<<i)) {
@@ -672,7 +688,7 @@ inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
                 else if (sh.held) sh.second=!sh.second;
             }
         }
-    } else if (address==0xd01b || address==0xd01d) beforeAccess(elapsed,6);
+    } else if (address==0xd01b || address==0xd01d) beforeAccess(elapsed,2);
     else beforeAccess(elapsed,address<=0xd010 || address==0xd015 || address==0xd017 ? 4 : 0);
 }
 

@@ -8,14 +8,14 @@ static void advance(Mos6581& sid,int n) {
 
 // Compare low and high pass response with the same pulse train, well
 // above and below its fundamental. Measure energy after filter settling.
-static double energy(int mode,int cutoff) {
+static double energy(int mode,int cutoff,int resonance=0,int route=4) {
     Mos6581 sid;
-    sid.write(1,32);
-    sid.write(3,8);
-    sid.write(6,0xf0);
-    sid.write(4,0x41);
+    sid.write(15,32);
+    sid.write(17,8);
+    sid.write(20,0xf0);
+    sid.write(18,0x41);
     sid.write(22,cutoff);
-    sid.write(23,1);
+    sid.write(23,(resonance<<4)|route);
     sid.write(24,mode|15);
     advance(sid,2400);
     double sum=0;
@@ -70,9 +70,12 @@ int main() {
     assert(!sid.envelope3());
 
     // Voice 2 reaches its MSB on clock 256. At that point voice 3
-    // should restart its saw, or invert its triangle under ring modulation.
+    // should restart its saw, or stop inverting its ring-modulated triangle.
     Mos6581 sync,freeRun,ring,triangle;
     for (auto chip:{&sync,&freeRun,&ring,&triangle}) {
+        chip->write(11,8);
+        chip->write(11,0);
+        chip->write(18,8);
         chip->write(8,128);
         chip->write(15,64);
     }
@@ -84,16 +87,17 @@ int main() {
         for (auto chip:{&sync,&freeRun,&ring,&triangle}) chip->sample();
         if (i<=12) {
             assert(sync.oscillator3()==freeRun.oscillator3());
-            assert(ring.oscillator3()==triangle.oscillator3());
+            assert(ring.oscillator3()==255-triangle.oscillator3());
         } else {
             assert(sync.oscillator3()+64==freeRun.oscillator3());
-            assert(ring.oscillator3()+triangle.oscillator3()==255);
+            assert(ring.oscillator3()==triangle.oscillator3());
         }
     }
     // VICE 3.9 reSID 6581. Start the voices six clocks apart.
     // Voice 2 crosses on its clock 250 ($8313) or 251 ($8311).
     for (int frequency:{0x8313,0x8311}) for (bool linked:{false,true}) {
         Mos6581 chain;
+        chain.write(4,8);
         chain.write(1,128);
         chain.write(7,frequency&255);
         chain.write(8,frequency>>8);
@@ -108,6 +112,42 @@ int main() {
         chain.advance(278);
         assert(chain.oscillator3()==(linked ? 0x22 : 4));
     }
+    // Release before the first attack step. Zero is unlocked and
+    // wraps to FF, then continues to count down.
+    Mos6581 flip;
+    flip.write(19,0x77);
+    flip.write(20,0x77);
+    flip.advance(10);
+    flip.write(18,1);
+    flip.advance(6);
+    flip.write(18,0);
+    flip.advance(300);
+    assert(flip.envelope3()==0);
+    flip.advance(1);
+    assert(flip.envelope3()==255);
+    flip.advance(313);
+    assert(flip.envelope3()==254);
+
+    // A short TEST pulse preserves noise lockup. A long one restores it.
+    Mos6581 noise;
+    noise.write(18,8);
+    noise.write(18,0xa0);
+    noise.advance(8);
+    noise.write(18,8);
+    noise.advance(6);
+    noise.write(18,0x80);
+    assert(noise.oscillator3()!=255);
+    noise.write(18,8);
+    noise.advance(65536);
+    noise.write(18,0x80);
+    assert(noise.oscillator3()==255);
+
+    // Voice 3 off suppresses only the dry signal.
+    assert(energy(0,64,0,0)>0);
+    assert(energy(128,64,0,0)==0);
+    assert(energy(128|16,64)==energy(16,64));
+    // Pulse fundamental near 481 Hz, cutoff near 488 Hz.
+    assert(energy(32,50,15)>10*energy(32,50));
     assert(energy(0,64)==0);
     assert(energy(16,200)>10*energy(16,8));
     assert(energy(64,8)>10*energy(64,200));

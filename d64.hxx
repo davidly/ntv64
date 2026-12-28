@@ -191,6 +191,23 @@ public:
         if (filename.empty() || filename[0]=='@') return 8;
         return update(filename,{},0,true);
     }
+    int publishFormat(const Bytes& data) {
+        if (saves.empty() || !standard() || data.size()!=683*256) return 5;
+        // Require a fresh BAM and an empty directory. A format clears
+        // any recorded sector errors but preserves the image geometry.
+        auto bam=data.data()+357*256;
+        for (unsigned t=1;t<=35;++t) {
+            unsigned count=start[t+1]-start[t],used=t==18 ? 2 : 0;
+            auto row=bam+4*t;
+            unsigned bits=row[1]+256u*row[2]+65536u*row[3];
+            if (row[0]!=count-used || bits!=(1u<<count)-(1u<<used)) return 5;
+        }
+        for (unsigned i=2;i<256;i+=32) if (bam[256+i]) return 5;
+        D64 copy=*this;
+        copy.image=data;
+        copy.image.resize(image.size(),1);
+        return publish(copy);
+    }
     int writeSector(unsigned t,unsigned s,const uint8_t *data) {
         if (saves.empty() || !standard() || !block(t,s)) return 5;
         D64 copy=*this;

@@ -51,6 +51,54 @@ captures = {
 }
 
 
+# Consecutive PAL frames starting at clock 3,500,000, then every 19,656 clocks.
+scroll_frames = {
+    (14, 206, 0): (
+        0x99c018af5536697d, 0x2850e1618b213ce5, 0x5eeac4f495f7a6d5, 0xdda5694f38b1f6bd,
+        0x7effc409277c1c69, 0x9ad08924efab1ed9, 0xec32323e65ead611, 0x4fce47cba1a60dd9),
+    (15, 238, 1): (
+        0xf269a3d2ea65b5e3, 0x3230b56501a42fa1, 0x83e4f0326b068111, 0xad1aafcf0c4ed825,
+        0x6d1115a6a0a2fe05, 0xf65c570ce21260ea, 0x674fd798d3d3a7c7, 0x7a21a74019210fa3),
+    (16, 206, 129): (
+        0xb457b09a4902b12f, 0xa3fdc1bc20732cd7, 0x02258467e1c177af, 0xc62869d13bfa6f27,
+        0x753e524ba26bac5f, 0x21761426dbaeb137, 0xc41d9dd5b089cc3f, 0xc406f572491d45d7),
+    (53, 238, 255): (
+        0xf269a3d2ea65b5e3, 0x3230b56501a42fa1, 0x83e4f0326b068111, 0xad1aafcf0c4ed825,
+        0x6d1115a6a0a2fe05, 0xf65c570ce21260ea, 0x674fd798d3d3a7c7, 0x7a21a74019210fa3),
+    (10, 206, 1): (
+        0x2aeaac450859633d, 0x46c3646728f326fd, 0x75dedeb1b320220d, 0x4f073bdc6c689281,
+        0x4a8e12db1815e2cd, 0xaa8f5da73bd031fd, 0xec70811f7ad916cd, 0x1ed0f9d093f0e9f1),
+    (17, 238, 129): (
+        0xf269a3d2ea65b5e3, 0x3230b56501a42fa1, 0x83e4f0326b068111, 0xad1aafcf0c4ed825,
+        0x6d1115a6a0a2fe05, 0xf65c570ce21260ea, 0x674fd798d3d3a7c7, 0x7a21a74019210fa3),
+    (51, 206, 255): (
+        0x568efc41826148d7, 0xc99e3daa73b26561, 0xf0b2f6317b04a7e9, 0x8fc19868deba1c25,
+        0x62fcf74c4cd536d5, 0xcad79fd1cb8423e2, 0xf0a5bd7ba379c743, 0x085855f93924ad8b),
+    (55, 238, 0): (
+        0xf269a3d2ea65b5e3, 0x3230b56501a42fa1, 0x83e4f0326b068111, 0xad1aafcf0c4ed825,
+        0x6d1115a6a0a2fe05, 0xf65c570ce21260ea, 0x674fd798d3d3a7c7, 0x7a21a74019210fa3),
+}
+
+# Composite sprite and bitmap palette indices, x64sc 3.9 PAL.
+# Sweep CSEL at both borders, other registers across the sprite pair.
+sprite_frames = {
+    0x16: (
+        0xb0b39c76d6d2e4be, 0xb0b39c76d6d2e4be, 0xc9cfb08d1289206f, 0xc9cfb08d1289206f,
+        0xda5aabe20f7b6293, 0xda5aabe20f7b6293, 0x79e3222b684515e, 0x79e3222b684515e),
+    0x1b: (
+        0x3d615b85ac7ad147, 0x3d615b85ac7ad147, 0xee331bc041788e29, 0x175c4405bb27e685,
+        0xbfc9358ad1ee310d, 0xd8ba3a26677c3181, 0xd8ba3a26677c3181, 0xd8ba3a26677c3181),
+    0x1c: (
+        0xa774a51c60290e44, 0xa774a51c60290e44, 0xcc232f6eca0e08e0, 0x78d5324c75fb8964,
+        0xb453c42f7da92e1b, 0x7338f2298a3ea569, 0x7338f2298a3ea569, 0x7338f2298a3ea569),
+    0x1d: (
+        0x99e1e20094cb1d6, 0x99e1e20094cb1d6, 0x4d4a58a64e98951b, 0xb4bec30e9597080e,
+        0x994f6b572140a9f, 0x1f8daf653a0af34d, 0x1f8daf653a0af34d, 0x1f8daf653a0af34d),
+    0x27: (
+        0x12397c622b976d9e, 0x12397c622b976d9e, 0x12397c622b976d9e, 0xfd2f662b202daf44,
+        0xfd8917190d0f4710, 0xb07308dc23b70326, 0xb07308dc23b70326, 0xb07308dc23b70326),
+}
+
 script('build-roms.py')
 with workspace() as tmp:
     games = tmp / 'games'
@@ -66,6 +114,18 @@ with workspace() as tmp:
             for clock, expected in zip(clocks, hashes):
                 name = f'rmw{mask}_{opcode}_{clock}'
                 build(name, clock-14, opcode, mask)
+                print(f'games/{name}.prg {expected:x}', file=manifest)
+    with (games / 'scroll.txt').open('w') as manifest:
+        for (clock, opcode, mask), hashes in scroll_frames.items():
+            name = f'scroll{clock}_{opcode}_{mask}'
+            build(name, clock-14, opcode, mask, animate=True)
+            print(f'games/{name}.prg', *(f'{h:x}' for h in hashes), file=manifest)
+    with (games / 'sprites.txt').open('w') as manifest:
+        for reg, hashes in sprite_frames.items():
+            times = (15,16,17,18,54,55,56,57) if reg == 0x16 else range(27,35)
+            for clock, expected in zip(times, hashes):
+                name = f'pair{reg}_{clock}'
+                build(name, change=(reg, clock))
                 print(f'games/{name}.prg {expected:x}', file=manifest)
     for name in ('raster', 'cartridge'):
         device(name, 'mos6502.cxx', sdl=True, cwd=tmp)

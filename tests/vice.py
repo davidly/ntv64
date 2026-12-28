@@ -55,20 +55,29 @@ def main():
             status, cycles, name, *revision = line.split()
             if args.drive_only and not name.startswith('drive/'):
                 continue
-            model = revision[0] if revision else '6569'
+            new_cia = revision == ['6526A']
+            model = revision[0] if revision and not new_cia else '6569'
+            env['NTV64_CIA'] = '6526A' if new_cia else '6526'
             if len(revision)>1 or model not in ('6569', '6569R1', '8565'):
                 raise ValueError(line)
-            case = f'{name} ({model})' if revision else name
+            case = f'{name} ({revision[0]})' if revision else name
             if status == 'open' and not args.survey:
                 continue
             image, _, entry = name.partition('#')
             path = (args.suite/image).resolve(strict=True)
+            if image.startswith('drive/') and path.suffix.lower() == '.prg':
+                # Start the second CPU before injecting a standalone PRG.
+                disk = Path(tmp) / 'fixture.d64'
+                disk.write_bytes((args.suite/'drive/defaults/defaults.d64').read_bytes())
+                entry = str(disk)
             if path.suffix.lower() == '.d64':
                 # Keep sidecars and changes out of the upstream test suite.
-                copy = Path(tmp) / f'{passed+failures+known}-{path.name}'
+                folder = Path(tmp) / str(passed+failures+known)
+                folder.mkdir()
+                copy = folder / path.name
                 copy.write_bytes(path.read_bytes())
                 if entry == 'POLLWP':
-                    (Path(tmp)/'disk2.d64').write_bytes(path.with_name('disk2.d64').read_bytes())
+                    (folder/'disk2.d64').write_bytes(path.with_name('disk2.d64').read_bytes())
                 path = copy
             env['NTV64_1541'] = '1' if name.startswith('drive/') else '0'
             env['NTV64_REU'] = '512' if name.startswith('REU/') else '0'

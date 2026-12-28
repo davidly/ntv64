@@ -11,9 +11,11 @@ public:
 private:
     uint8_t reg[25]={};
     struct Voice {
-        uint32_t phase=0, noise=0x7ffff8;
+        uint32_t phase=0x555555, noise=0x7ffff8;
         unsigned timer=0, divider=0, divisor=1, pending=0;
-        bool rising=false, gateRise=false;
+        unsigned hold=0, held=0, resetNoise=0;
+        static constexpr int taps[]={22,20,16,13,11,7,4,2};
+        bool frozen=true, rising=false, gateRise=false;
         uint8_t env=0;
         enum {attack, decay, release} state=release;
 
@@ -28,10 +30,11 @@ private:
             // the step. Divided decay/release adds a clock before this.
             gateRise=false;
             if (pending==4) rising=state==attack;
-            if (pending && !--pending) {
+            if (pending && !--pending && !frozen) {
                 if (rising) {
                     if (++env==255 && state==attack) state=decay;
-                } else if (env && (state==release || env!=(r[6]>>4)*17)) --env;
+                } else if (state==release || env!=(r[6]>>4)*17) --env;
+                frozen=!env;
                 // The exponential divider changes only at threshold
                 // crossings, including crossings during attack.
                 switch (env) {
@@ -55,13 +58,17 @@ private:
                 divider=0;
             } else if (++divider>=divisor) {
                 divider=0;
-                if (env) pending=divisor==1?4:5;
+                if (!frozen) pending=divisor==1?4:5;
             }
         }
 
         bool step(const uint8_t *r) {
             envelope(r);
-            if (r[4]&8) return false;
+            if (hold) --hold;
+            if (r[4]&8) {
+                if (resetNoise && !--resetNoise) noise=0x7fffff;
+                return false;
+            }
             uint32_t old=phase;
             phase=(phase+r[0]+(r[1]<<8))&0xffffff;
             uint32_t rising=phase&~old;
@@ -72,9 +79,11 @@ private:
 
         int wave(const uint8_t *r,uint32_t source) const {
             int control=r[4], bits=4095;
-            if (!(control&0xf0)) return 0;
+            if (!(control&0xf0)) return hold ? held : 0;
             if (control&16) {
-                bool invert=(phase^((control&4)?source:0))&0x800000;
+                // Saw bypasses triangle inversion. Ring uses the
+                // complemented MSB of the preceding oscillator.
+                bool invert=!(control&32) && ((phase^((control&4)?~source:0))&0x800000);
                 bits&=((invert?~phase:phase)>>11)&4094;
             }
             if (control&32) bits&=phase>>12;
@@ -84,7 +93,7 @@ private:
             }
             if (control&128) {
                 int value=0;
-                for (int bit:{22,20,16,13,11,7,4,2}) value=2*value+((noise>>bit)&1);
+                for (int bit:taps) value=2*value+((noise>>bit)&1);
                 bits&=value<<4;
             }
             return bits;
@@ -98,13 +107,29 @@ public:
         if (address>=25) return;
         if (address<21 && address%7==4) {
             Voice& v=voice[address/7];
+            if ((reg[address]&0xf0) && !(value&0xf0)) {
+                // Floating waveform DAC, approximate 6581 retention time.
+                v.held=v.wave(reg+address-4,voice[(address/7+2)%3].phase);
+                v.hold=0x14000;
+            }
             if ((value^reg[address])&1) {
                 v.gateRise=value&1;
+                // Even a gate shorter than one attack step unlocks zero.
+                if (value&1) v.frozen=false;
                 v.state=(value&1)?Voice::attack:Voice::release;
                 // A rising gate at a rate match can unfreeze zero.
                 if ((value&1) && !v.timer && !v.env) v.pending=4;
             }
-            if (value&8) {v.phase=0; v.noise=0x7ffff8;}
+            // Short TEST pulses reset phase but preserve the shift
+            // register. A falling edge completes a shift with bit 22 high.
+            if ((value^reg[address])&8) {
+                if (value&8) {
+                    v.phase=0;
+                    v.resetNoise=0x8000;
+                } else {
+                    v.noise=((v.noise<<1)|((~v.noise>>17)&1))&0x7fffff;
+                }
+            }
         }
         reg[address]=value;
         if (address>=21 && address<=23) {
@@ -134,6 +159,22 @@ public:
             for (int i=0;i<3;++i) sync[i]=(reg[i*7+4]&2) && rise[(i+2)%3];
             for (int i=0;i<3;++i)
                 if (sync[i] && !sync[(i+2)%3]) voice[i].phase=0;
+            // On the 6581 the saw MSB feeds back into the accumulator.
+            // A combined waveform can pull that bit low.
+            for (int i=0;i<3;++i) {
+                auto r=reg+i*7;
+                auto& v=voice[i];
+                int control=r[4];
+                bool mixedNoise=(control&128) && (control&0x70);
+                bool mixedSaw=(control&32) && (control&0x50);
+                if (!mixedNoise && !mixedSaw) continue;
+                int bits=v.wave(r,voice[(i+2)%3].phase);
+                if ((control&32) && !(bits&0x800)) v.phase&=0x7fffff;
+                // Low waveform lines also discharge the connected noise taps.
+                if ((control&128) && !(control&8))
+                    for (int j=0;j<8;++j)
+                        if (!(bits&(0x800>>j))) v.noise&=~(1u<<Voice::taps[j]);
+            }
         }
     }
 

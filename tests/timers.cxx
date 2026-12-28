@@ -4,6 +4,13 @@
 #include "timers.hxx"
 
 static void clockTests() {
+    cia::TimeOfDay clock;
+    clock.write(0,0,false);
+    for (int i=0;i<5;++i) clock.pulse(false);
+    for (int i=0;i<5;++i) clock.pulse(true);
+    assert(clock.read(0)==0);
+    clock.pulse(true);
+    assert(clock.read(0)==1);
     for (bool pal : {false,true}) {
         cia::Chip c;
         c.write(13,0x84);
@@ -107,7 +114,7 @@ int main() {
     serialTests();
     clockTests();
     // Count serial completions over three byte periods with one
-    // buffered byte. Returning to input mode cancels a transfer.
+    // buffered byte. An active transfer signals once on abort.
     for (bool cancel:{false,true}) {
         cia::Chip chip;
         chip.write(4,5);
@@ -122,7 +129,27 @@ int main() {
             chip.advance(1);
             if (chip.read(13)&8) ++completed;
         }
-        assert(completed==(cancel ? 0 : 2));
+        assert(completed==(cancel ? 1 : 2));
+    }
+    // Read ICR one clock before underflow. Only timer B on the
+    // original chip loses the source bit. The interrupt still arrives.
+    for (bool original:{false,true}) for (int timer:{0,1}) {
+        cia::original=original;
+        cia::Chip c;
+        c.write(4+2*timer,12);
+        c.write(5+2*timer,0);
+        c.write(13,128|(1<<timer));
+        c.write(14+timer,9);
+        c.advance(13);
+        assert(c.read(13)==0);
+        c.advance(1);
+        assert(!c.nmiReady());
+        c.advance(1);
+        assert(c.nmiReady()==!original);
+        c.advance(1);
+        assert(c.nmiReady());
+        int source=original && timer ? 0 : 1<<timer;
+        assert(c.read(13)==(128|source));
     }
     // PAL register sweeps for both interrupt delays. Sample each offset in a separate run
     // because reading the interrupt control register clears the flags.

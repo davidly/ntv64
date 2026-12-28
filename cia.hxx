@@ -37,7 +37,14 @@ struct TimeOfDay {
         return time==alarm;
     }
     bool pulse(bool hz50) {
-        if (!running || ++divider<(hz50 ? 5u : 6u)) return false;
+        if (!running) return false;
+        // Switching to 50 Hz at count five misses the comparison.
+        // The six-state divider must wrap before it can match again.
+        ++divider;
+        if (divider!=(hz50 ? 5u : 6u)) {
+            if (divider==6) divider=0;
+            return false;
+        }
         divider=0;
         // Each digit is a separate counter. Even invalid BCD digits
         // wrap at their physical width without generating a carry.

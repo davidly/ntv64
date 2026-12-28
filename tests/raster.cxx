@@ -223,7 +223,7 @@ static void horizontalEffects() {
     completeFrame();
 
     for (int x=56;x<80;++x)
-        assert(vic::completed()[dot(100,x)]==(x<61 ? 6 : 8));
+        assert(vic::completed()[dot(100,x)]==(x<57 ? 6 : 8));
     puts("Mid-line background, border, scroll, sprite color and collision checks passed");
 }
 
@@ -420,16 +420,16 @@ static void revisionTests() {
             auto& layer=vic::completed();
             if (reg==0xd01b) {
                 for (int x=56;x<80;++x)
-                    assert(layer[dot(100,x)]==(x<66 ? 8 : 0));
+                    assert(layer[dot(100,x)]==(x<62 ? 8 : 0));
                 assert(memory[0xd01f]&1);
             } else if (reg==0xd027) {
-                assert(layer[dot(100,60)]==(modern ? 16 : 8));
-                assert(layer[dot(100,61)]==8);
+                assert(layer[dot(100,56)]==(modern ? 16 : 8));
+                assert(layer[dot(100,57)]==8);
             } else if (reg==0xd01c) {
                 for (int x=56;x<80;++x)
-                    assert(layer[dot(100,x)]==(x<(modern ? 66 : 68) ? 8 : 4));
+                    assert(layer[dot(100,x)]==(x<(modern ? 62 : 64) ? 8 : 4));
             } else {
-                assert(layer[dot(100,93)]==8 && !layer[dot(100,94)]);
+                assert(layer[dot(100,97)]==8 && !layer[dot(100,98)]);
             }
         }
     }
@@ -801,10 +801,12 @@ static void demo() {
 
     // FNV-1a over the 320x200 active palette indices, in raster order.
     // Reference captures: VICE 3.9 x64sc, PAL 6569R3, no filters.
-    auto activeHash=[] {
+    auto activeHash=[](bool composite=false) {
         uint64_t hash=14695981039346656037ULL;
         for (int y=51;y<251;++y) for (int x=0;x<320;++x) {
-            hash^=vic::picture()[dot(y,x)]&15;
+            auto pos=dot(y,x);
+            int bg=vic::picture()[pos],sprite=vic::completed()[pos];
+            hash^=composite && sprite && !(bg&vic::border) ? sprite-1 : bg&15;
             hash*=1099511628211ULL;
         }
         return hash;
@@ -821,15 +823,11 @@ static void demo() {
     }
     puts("VSP and FLI passed: eight frames each matched the PAL reference");
 
-    FILE *manifest=fopen("games/rmw.txt","r");
-    assert(manifest);
-    char path[64];
-    unsigned long long expected;
-    int checked=0;
-    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+    auto startProbe=[&](const char *path,bool modern=false) {
         // These probes need no ROM services. Enter at $C000 with
         // the KERNAL's VIC bank pins configured as outputs.
         prepare();
+        vic::mos8565=modern;
         memory[0xdd02]=3;
         cpu.pc=0xc000;
         std::ifstream prg(path,std::ios::binary);
@@ -837,6 +835,14 @@ static void demo() {
         prg.read(reinterpret_cast<char*>(memory+cpu.pc),4096);
         assert(prg.gcount()==4096);
         for (int n=0;n<12;++n) frame();
+    };
+    FILE *manifest=fopen("games/rmw.txt","r");
+    assert(manifest);
+    char path[64];
+    unsigned long long expected;
+    int checked=0;
+    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+        startProbe(path);
         auto hash=activeHash();
         if (hash!=expected) fprintf(stderr,"Frame mismatch in %s\n",path);
         assert(hash==expected);
@@ -845,6 +851,40 @@ static void demo() {
     fclose(manifest);
     assert(checked==112);
     puts("D011 INC/DEC and sprite DMA passed 112 PAL captures");
+
+    manifest=fopen("games/sprites.txt","r");
+    assert(manifest);
+    checked=0;
+    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+        for (bool modern:{false,true}) {
+            startProbe(path,modern);
+            if (activeHash(true)!=expected)
+                fprintf(stderr,"Composite mismatch in %s on %d\n",path,modern ? 8565 : 6569);
+            assert(activeHash(true)==expected);
+            assert(memory[0xd01e]==3 && memory[0xd01f]==3);
+            ++checked;
+        }
+    }
+    fclose(manifest);
+    assert(checked==80);
+    puts("80 PAL composite frames and collision latches passed");
+    manifest=fopen("games/scroll.txt","r");
+    assert(manifest);
+    checked=0;
+    while (fscanf(manifest,"%63s",path)==1) {
+        startProbe(path);
+        for (int i=0;i<8;++i) {
+            frame();
+            assert(fscanf(manifest,"%llx",&expected)==1);
+            auto hash=activeHash();
+            if (hash!=expected) fprintf(stderr,"Frame %d mismatch in %s\n",i,path);
+            assert(hash==expected);
+            ++checked;
+        }
+    }
+    fclose(manifest);
+    assert(checked==64);
+    puts("Bitmap fine scrolling matched 64 PAL frames");
 }
 
 static void lightPenTests() {
@@ -1080,7 +1120,7 @@ static void busReads() {
     assert(cpu.a==0x42);
 
     prepare();
-    // Voice 3 advances half an OSC3 unit per clock. Both reads occur
+    // Voice 3 starts at $55 and advances half a unit per clock. Both OSC3 reads occur
     // before the first audio sample. The unused register echoes OSC3.
     const uint8_t liveSid[]={
         0xa9,0x80,0x8d,0x0f,0xd4,0xa9,0x20,0x8d,0x12,0xd4,
@@ -1088,7 +1128,7 @@ static void busReads() {
     };
     memcpy(memory+cpu.pc,liveSid,sizeof liveSid);
     cpu.emulate(24);
-    assert(cpu.a==5 && cpu.x==5 && cpu.y==9);
+    assert(cpu.a==0x55+5 && cpu.x==0x55+5 && cpu.y==0x55+9);
 
     prepare();
     // The first, eleventh, sixteenth and fifty-sixth PAL cycles fetch

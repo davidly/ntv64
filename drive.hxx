@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <array>
 #include <vector>
 #include <algorithm>
@@ -170,7 +171,10 @@ inline void setHost(uint8_t pins) {
     if (pins&16) awaitClock=false;
     host=pins;
 }
-inline uint8_t read(uint16_t a) {
+// Unmapped reads retain the last value driven on the 1541 bus,
+// including a provisional read before an indexed page crossing.
+inline uint8_t dataBus;
+inline uint8_t readPins(uint16_t a) {
     // A15 selects ROM. Upper-half writes cannot alias low RAM.
     if (a>=0x8000) return rom[a&16383];
     switch (a&0x1c00) {
@@ -183,10 +187,12 @@ inline uint8_t read(uint16_t a) {
     }
     // Undriven stepper, motor, LED and density pins read high.
     case 0x1c00:return mechanism.read(a&15,byte,(sync?0:128)|(sensorOpen()?16:0)|0x6f);
-    default:return a>>8;
+    default:return dataBus;
     }
 }
+inline uint8_t read(uint16_t a) { return dataBus=readPins(a); }
 inline void write(uint16_t a,uint8_t v) {
+    dataBus=v;
     if (a>=0x8000) return;
     switch (a&0x1c00) {
     case 0:case 0x400:ram[a&2047]=v; break;
@@ -202,6 +208,7 @@ inline void write(uint16_t a,uint8_t v) {
             if (step==1 && halftrack<(rawDisk?85:84)) ++halftrack;
             if (step==3 && halftrack>2) --halftrack;
             if (previous!=halftrack) {
+                writeHead=0;
                 // Approximate inertia. A complete electrical cycle with
                 // less than 1 ms between phases can leave the rotor in
                 // its original detent. Allow 3 ms to settle per step.
@@ -215,8 +222,9 @@ inline void write(uint16_t a,uint8_t v) {
         if (!before && writing()) {
             output.clear();
             writeStart=position;
-            writeHead=halftrack;
-        } else if (before && !writing() && medium) finishWrite();
+            writeHead=medium && !changeClocks && (mechanism.r[0]&4) ? halftrack : 0;
+        } else if (before && !writing() && medium && writeHead) finishWrite();
+        if (!(mechanism.r[0]&4)) writeHead=0;
     }
 }
 
@@ -232,12 +240,98 @@ inline void encode(std::vector<uint8_t>& track,const uint8_t *p,unsigned n) {
 }
 inline unsigned sectors(unsigned t) { return t<=17?21:t<=24?19:t<=30?18:17; }
 
+inline bool decode(const uint8_t *src,uint8_t *dst,unsigned size) {
+    unsigned bits=0,available=0;
+    for (unsigned i=0;i<size*2;++i) {
+        if (available<5) {
+            bits=(bits<<8)|*src++;
+            available+=8;
+        }
+        available-=5;
+        unsigned code=(bits>>available)&31;
+        auto digit=std::find(gcr,gcr+16,code)-gcr;
+        if (digit==16) return false;
+        if (i&1) dst[i/2]|=digit;
+        else dst[i/2]=digit<<4;
+    }
+    return true;
+}
+inline bool decodeData(const uint8_t *src,uint8_t *block) {
+    if (!decode(src,block,260) || block[0]!=7) return false;
+    uint8_t sum=0;
+    for (unsigned i=1;i<=256;++i) sum^=block[i];
+    return sum==block[257];
+}
+
+// DOS first measures a revolution with a long sync and gap. Keep this
+// pattern on the virtual platter only. Sector images cannot represent it.
+struct Format {
+    std::vector<uint8_t> image;
+    unsigned next=0;
+    uint8_t id1=0,id2=0;
+    bool directory=false,bam=false;
+};
+inline Format format;
+inline void formatTrack(unsigned t) {
+    auto& track=tracks[t];
+    auto begin=output.end()-track.size();
+    auto syncStart=std::find(begin,output.end(),255);
+    auto gap=std::find_if(syncStart,output.end(),[](uint8_t b){return b!=255;});
+    if (gap-syncStart>int(track.size()/4) && gap!=output.end() &&
+        std::all_of(gap,output.end(),[](uint8_t b){return b==0x55;})) {
+        if (t==1) {
+            format={};
+            format.next=1;
+        }
+        if (t!=format.next) return;
+        for (size_t i=0;i<track.size();++i)
+            track[(position+1+i)%track.size()]=begin[i];
+        return;
+    }
+    if (t!=format.next) return;
+    // Repack validated sectors into the same evenly spaced layout
+    // used when mounting a D64. This keeps later sector writes aligned.
+    std::vector<uint8_t> packed(track.size(),0x55),data;
+    auto it=begin;
+    auto field=[&](int length) {
+        auto first=std::find(it,output.end(),255);
+        it=std::find_if(first,output.end(),[](uint8_t b){return b!=255;});
+        return it-first>=2 && output.end()-it>=length;
+    };
+    uint8_t id1=format.id1,id2=format.id2;
+    for (unsigned s=0;s<sectors(t);++s) {
+        uint8_t h[8],block[260];
+        if (!field(10) || !decode(&*it,h,8)) return;
+        if (t==1 && s==0) { id1=h[5]; id2=h[4]; }
+        if (h[0]!=8 || h[1]!=(t^s^id1^id2) || h[2]!=s || h[3]!=t ||
+            h[4]!=id2 || h[5]!=id1) return;
+        auto dst=packed.begin()+track.size()*s/sectors(t);
+        std::fill_n(dst,5,255);
+        std::copy_n(it,10,dst+5);
+        it+=10;
+        if (!field(325) || !decodeData(&*it,block)) return;
+        std::fill_n(dst+24,5,255);
+        std::copy_n(it,325,dst+29);
+        it+=325;
+        data.insert(data.end(),block+1,block+257);
+    }
+    format.image.insert(format.image.end(),data.begin(),data.end());
+    format.id1=id1;
+    format.id2=id2;
+    ++format.next;
+    track.swap(packed);
+}
+
 // Decode the data field between the write-gate edges. Keep the old
 // track visible until both the checksum and sidecar publication succeed.
 inline void finishWrite() {
     unsigned t=writeHead/2;
     auto& track=tracks[t];
-    if (track.empty()) return;
+    if (track.empty() || !medium || halftrack!=writeHead || (writeHead&1)) return;
+    if (output.size()>=track.size()) {
+        formatTrack(t);
+        return;
+    }
     unsigned s=0;
     while (s+1<sectors(t) && track.size()*(s+1)/sectors(t)<=writeStart) ++s;
     unsigned offset=track.size()*s/sectors(t)+29;
@@ -246,26 +340,26 @@ inline void finishWrite() {
     // Only accept a standard sector with its data sync after the header.
     unsigned dataPos=writeStart+1+unsigned(first-output.begin());
     if (dataPos+4<offset || dataPos>offset+4) return;
-    if (halftrack!=writeHead || (writeHead&1) || first-start<2 ||
-        output.end()-first!=325) return;
-    uint8_t block[260]{};
-    unsigned bits=0,available=0,index=0;
-    for (auto it=first;it!=output.end();++it) {
-        bits=(bits<<8)|*it;
-        available+=8;
-        while (available>=5) {
-            available-=5;
-            unsigned code=(bits>>available)&31;
-            auto digit=std::find(gcr,gcr+16,code)-gcr;
-            if (digit==16) return;
-            block[index/2]=(block[index/2]<<4)|digit;
-            ++index;
+    if (first-start<2 || output.end()-first!=325) return;
+    uint8_t block[260];
+    if (!decodeData(&*first,block)) return;
+    bool failed=false;
+    if (format.next) {
+        // The ROM writes the allocation map and empty directory after
+        // verifying the tracks. Never publish a partially formatted D64.
+        if (format.next!=36 || t!=18 || s>1) return;
+        if (s==0 && (block[1]!=18 || block[2]!=1 || block[3]!=0x41 ||
+                     block[163]!=format.id1 || block[164]!=format.id2)) return;
+        if (s==1 && (block[1]!=0 || block[2]!=255)) return;
+        std::copy_n(block+1,256,format.image.begin()+(357+s)*256);
+        if (s==0) format.bam=true;
+        else format.directory=true;
+        if (format.bam && format.directory) {
+            failed=medium->publishFormat(format.image)!=0;
+            if (!failed) format={};
         }
-    }
-    uint8_t sum=0;
-    for (unsigned i=1;i<=256;++i) sum^=block[i];
-    if (block[0]!=7 || sum!=block[257]) return;
-    if (medium->writeSector(t,s,block+1)) {
+    } else failed=medium->writeSector(t,s,block+1)!=0;
+    if (failed) {
         fprintf(stderr,"1541 save failed on track %u sector %u. Disk now write protected.\n",t,s);
         medium=nullptr;
         return;
@@ -284,6 +378,8 @@ inline void insert(const uint8_t *image,D64 *target) {
     lastTrack=target ? target->trackCount() : 35;
     medium=target && target->standard() ? target : nullptr;
     for (unsigned t=lastTrack+1;t<tracks.size();++t) tracks[t].clear();
+    format={};
+    writeHead=0; // A gate opened on the previous disk cannot commit here.
     output.clear();
     auto bam=image+17*21*256; // track 18, sector 0
     uint8_t id1=bam[162],id2=bam[163];
@@ -350,11 +446,13 @@ inline bool insertG64(std::istream& file) {
             t.speeds.assign(b.begin()+speed,b.begin()+speed+n);
         }
     }
+    format={};
     rawTracks=std::move(next);
     resetOuter(false);
     rawDisk=true;
     spinning=36;
     medium=nullptr;
+    writeHead=0;
     output.clear();
     position=phase=bitPhase=ones=bitCount=shift=byte=0;
     sync=false;
@@ -362,6 +460,7 @@ inline bool insertG64(std::istream& file) {
 }
 
 inline void powerOn(const uint8_t *firmware) {
+    dataBus=0;
     rom=firmware;
     bitPhase=ones=bitCount=shift=0;
     serial={}; mechanism={}; processor={};
@@ -446,27 +545,33 @@ inline void advance(unsigned n) {
     unsigned period=scratch?32:32-2*((port>>5)&3);
     phase+=n;
     if (phase<period) return;
-    phase-=period;
-    auto& track=scratch ? outer[halftrack/2-36] : tracks[halftrack/2];
-    if (scratch && track.empty() && writing()) track.resize(6250,0x55);
-    // Swapping to a shorter disk leaves the head beyond its data
-    // until the drive steps back in. Never reuse the previous disk.
-    if (track.empty()) {
-        sync=false;
-        byte=0x55;
-        return;
-    }
-    position=(position+1)%track.size();
-    if (settle && !writing()) { sync=false; byte=0x55; return; }
-    byte=track[position];
-    sync=byte==255 && (track[position?position-1:track.size()-1]==255 ||
-                       (scratch && track[(position+1)%track.size()]==255));
-    if (writing()) {
-        sync=false;
-        if (scratch) track[position]=mechanism.r[1];
-        else if (output.size()<track.size()) output.push_back(mechanism.r[1]);
-    }
-    byteReady();
+    do {
+        phase-=period;
+        auto& track=scratch ? outer[halftrack/2-36] : tracks[halftrack/2];
+        if (scratch && track.empty() && writing()) track.resize(6250,0x55);
+        // Swapping to a shorter disk leaves the head beyond its data
+        // until the drive steps back in. Never reuse the previous disk.
+        if (track.empty()) {
+            sync=false;
+            byte=0x55;
+            continue;
+        }
+        position=(position+1)%track.size();
+        if (settle && !writing()) { sync=false; byte=0x55; continue; }
+        byte=track[position];
+        sync=byte==255 && (track[position?position-1:track.size()-1]==255 ||
+                           (scratch && track[(position+1)%track.size()]==255));
+        if (writing()) {
+            sync=false;
+            if (scratch) track[position]=mechanism.r[1];
+            else if (writeHead) {
+                // Calibration and formatting can span multiple revolutions.
+                if (output.size()<3*track.size()) output.push_back(mechanism.r[1]);
+                else writeHead=0;
+            }
+        }
+        byteReady();
+    } while (phase>=period);
 }
 // Carry fractional clocks and instruction overshoot between IEC accesses.
 inline void catchUp(int64_t lag=0) {

@@ -224,10 +224,32 @@ and verify raw GCR bytes on the last track of each geometry.
 
 The drive accepts standard sector writes on 35-track images. When the write gate closes,
 ntv64 decodes the GCR data, checks its checksum and publishes that sector
-to the save copy. A stale or failed host write switches the drive to
+to the save copy. A disk exchange, head step or motor stop invalidates
+an open sector write. A stale or failed host write switches the drive to
 write protection. A multi-sector save can be incomplete if interrupted.
-Formatting, persistent custom layouts and weak bits are
-unsupported. See the [1541 service manual](https://www.devili.iki.fi/Computers/Commodore/C1541/Service_Manual/Page_09.html)
+
+### Formatting a 35-track D64
+
+Use the 1541 ROM mode (`NTV64_1541=1`) with a writable standard D64.
+**A successful format replaces any existing progress in the save copy.**
+Back up that copy first. To name the disk WORK with ID 01, enter
+this program in a fresh BASIC session
+
+```basic
+10 OPEN 15,8,15,"N0:WORK,01"
+20 INPUT#15,E,E$,T,S:PRINT E;E$;T;S
+30 CLOSE 15
+RUN
+```
+
+The ROM calibrates the drive and writes and verifies all 35 tracks.
+Wait for `0 OK`. The new disk has 664 free blocks. ntv64 stages the
+format in memory until it has decoded all tracks, the allocation map
+and an empty directory. If interrupted, reopen the disk to discard
+the unfinished format. The original D64 stays unchanged when mounted
+by its original name. Opening a `.saves.d64` directly updates it in place.
+
+Persistent custom layouts and weak bits are unsupported. See the [1541 service manual](https://www.devili.iki.fi/Computers/Commodore/C1541/Service_Manual/Page_09.html)
 and [VICE drive memory mapping](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/drive/iec/memiec.c).
 
 ### Saving progress in both modes
@@ -590,7 +612,9 @@ noise, gate and ADSR, oscillator sync, ring modulation, a multimode resonant
 filter and master volume. Writes and reads of POTX, POTY, OSC3 or ENV3
 set the internal bus value returned by write-only and unused registers.
 Bus decay is not modeled. OSC3 and ENV3 advance to the CPU read cycle. The
-filter, combined waveforms and timing approximate a 6581. Analog chip
+6581 model includes saw MSB feedback, noise tap writeback and temporary
+OSC3 retention after waveform deselection. The analog filter, combined
+waveform levels and discharge times are approximate. Analog chip
 variation and volume-register sample playback are outside this model.
 
 ## Build and test
@@ -726,35 +750,39 @@ run the following from the ntv64 root.
 ```sh
 git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
 git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test drive
+git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test SID/envelope SID/osc3-wave0 SID/oscinit SID/osc_topbit SID/resid-test SID/ringmod drive
 python3 tests/vice.py ../VICE-testprogs
 python3 tests/vice.py ../VICE-testprogs --drive-only
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 262 regression cases to pass. The optional `--survey` flag includes
+all 367 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-262 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+367 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
 | --- | ---: | ---: |
 | C64 banking, open I/O and EasyFlash | 3 | 0 |
-| CIA | 47 | 0 |
+| CIA | 127 | 0 |
 | CPU | 25 | 0 |
 | REU | 25 | 0 |
-| SID | 9 | 0 |
+| SID | 25 | 0 |
 | VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
 | Interrupts | 12 | 0 |
 | 1541 G64 scans, speed and track alignment | 10 | 0 |
 | 1541 D64 scans, defaults, disk ID, speed, skew, VIA and mechanics | 36 | 0 |
-| **Total** | **262** | **0** |
+| 1541 open bus, interrupts, self-test, IEC timing, format, write protection and sustained reads | 9 | 0 |
+| **Total** | **367** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
-An optional final column selects a VIC revision for a particular case.
+An optional final column selects a VIC revision or the newer 6526A CIA.
+The CIA cases include both interrupt delays, serial transfers and direction
+changes on both chips, and PAL time-of-day divider and alarm tests. The
+4485-specific serial variant and interactive port tests are excluded.
 A disk path ending in `#NAME` loads that program through device 8. The
 drive subset runs 19 VIA programs individually and six speed tests per
 disk format. The plotters run continuously, so the runner checks for
@@ -764,6 +792,18 @@ on the read-only G64 fixture. No changes are written to the fixture.
 The disk-change diagnostic keeps the motor on, so the test exchanges
 media directly at the drive and checks the five sensor states printed
 by POLLWP. The inertia diagnostic checks rapid and normal stepping.
+Standalone drive PRGs boot with a temporary copy of defaults.d64 mounted
+before the C64 starts the program. The watchdog must keep exchanging
+data, and the IEC delay test must report four in-range measurements.
+The format diagnostic formats a temporary image and saves itself on it.
+The writer diagnostic uploads code that bypasses DOS and holds the write
+gate open over track 18. The test checks that the protected track stays
+unchanged. The core drive suite also runs an uploaded GCR reader across
+all four density zones on D64 and G64 images and verifies sector writes
+by remounting temporary save copies.
+The Bitnax test runs for 200 million C64 clocks and checks the repeated
+load count and the error counters for all 29 files.
+
 The 6569R1 test checks the extra sprite row at X=$163. The 8565 tests
 check light pen timing and the idle fetch just before delayed DMA starts.
 That fetch uses $38FF on the 6569 and $3807 on the modeled 8565.
@@ -1101,6 +1141,14 @@ The Python raster tests also generate 112 temporary programs that use
 INC or DEC on $D011. They vary the instruction timing and enable zero,
 one, two or eight sprites to test overlapping DMA. Each test compares
 the active screen with a stored hash from VICE 3.9 x64sc on PAL 6569R3.
+Eight additional programs advance horizontal fine scrolling once per
+frame. They compare eight consecutive frames each, including the
+leftmost pixels before the first bitmap byte reaches the display.
+Another 40 programs move writes to $D016 across both borders and writes
+to $D01B, $D01C, $D01D and $D027 across two overlapping sprites. Each
+runs on both PAL models. The tests compare the final 320×200 pixels,
+including sprite priority and border masking, with x64sc reference hashes
+and check both sprite collision registers.
 These checks run in `python3 tests/regress.py` without installing VICE.
 
 In the **VSP** probe, a write to $D011 on cycle 22 of line 51 starts
@@ -1240,12 +1288,12 @@ The default is the MOS 6569. To try the later MOS 8565 timing, run
 The command-line emulator accepts the same environment variable.
 
 All PAL models use 63 clocks per line and 312 lines per frame. Counting
-from dot 0 of a CPU write cycle, priority and horizontal expansion
-change at dot 6. Sprite X takes effect at the next clock. Multicolor
-mode changes at dot 7 on the 6569 and dot 6 on the 8565. The first
-dot of a color write retains the previous color on the 6569. On the
-8565 it turns light gray if the pixel selects the written register,
-even when writing the same value.
+from dot 0 of a CPU write cycle, sprite priority and horizontal expansion
+change at dot 2. Sprite X takes effect at the next clock. Sprite multicolor
+mode changes at dot 3 on the 6569 and dot 2 on the 8565. Sprite color
+changes reach the display four dots before border color changes.
+On the 8565 the first affected dot turns light gray if the pixel
+selects the written register, even when writing the same value.
 
 These timing choices follow the
 [VICE cycle renderer](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/viciisc/vicii-draw-cycle.c).

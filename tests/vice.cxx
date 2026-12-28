@@ -19,9 +19,25 @@ int main(int argc,char **argv) {
     if (argc!=3 && argc!=4) return 2;
     vic::capture=true;
     reset();
+    auto fileName=std::filesystem::path(argv[1]).filename().string();
+    bool standalone=argc==4 && std::filesystem::path(argv[1]).extension()==".prg";
+    if (standalone && !loadProgram(argv[3])) return 2;
     if (!loadProgram(argv[1])) return 2;
+    bool writer=fileName=="writer.prg";
+    std::vector<uint8_t> originalTrack;
+    unsigned writeCycles=0;
+    if (writer) {
+        if (!standalone || !drive::enabled()) return 2;
+        drive::insert(disk.rawImage(),nullptr);
+        originalTrack=drive::tracks[18];
+    }
+    bool watchdog=fileName=="watchdog.prg";
+    bool stream=fileName=="bitnax.d64";
+    bool delay=fileName=="iec-bus-delay-auto.prg";
+    unsigned changes=0;
+    uint8_t previous=0;
     bool plot=false,poll=false,changed=false;
-    if (drive::enabled()) {
+    if (drive::enabled() && !standalone) {
         std::string entry=argc==4 ? argv[3] : "*";
         // RPM3 writes a marker on unformatted track 36. Give the
         // read-only G64 fixture a disposable outer track for this test.
@@ -62,11 +78,39 @@ int main(int argc,char **argv) {
         if (!n) break;
         cycles+=n;
         audio.finish(n,false,false);
+        if (writer && drive::writing() && drive::halftrack==36 &&
+            (drive::mechanism.r[0]&4) && drive::mechanism.r[1]==0xd7)
+            writeCycles+=n;
+        if (watchdog && cycles>5000000 && memory[0x500]!=previous) {
+            previous=memory[0x500];
+            ++changes;
+        }
     }
     if (model) {
         printf("EasyFlash bank mask %llx, %u cycles\n",(unsigned long long)banks,cycles);
         puts(screen(8,120).c_str());
         return screen(12,5)=="DONE." && (banks&~uint64_t(1)) ? 0:1;
+    }
+    // The uploaded writer bypasses DOS and emits $3000 bytes of $D7
+    // followed by a marker. It loops forever on the C64 after upload.
+    if (writer)
+        return writeCycles>300000 && !drive::writing() && !drive::sensorOpen() &&
+               !originalTrack.empty() && drive::tracks[18]==originalTrack ? 0 : 1;
+    if (watchdog)
+        return changes>100 && memory[0x400]==0x23 && (memory[0xd020]&15)==5 ? 0 : 1;
+    if (stream) {
+        // Bitnax increments $0798/9 per pass and records checksum errors
+        // per file at $0770. A file currently loading is not green yet.
+        unsigned passes=memory[0x798]+256*memory[0x799];
+        if (passes<3 || passes>=0x2000) return 1;
+        for (unsigned i=0;i<29;++i)
+            if (memory[0x748+i]!=128+i || memory[0x770+i]) return 1;
+        return 0;
+    }
+    if (delay && (testResult!=0 || (memory[0xd020]&15)!=5 ||
+                  screen(10,40).find("OK       OK       OK       OK")==std::string::npos)) {
+        fprintf(stderr,"IEC measurements: %s %s\n",screen(9,40).c_str(),screen(10,40).c_str());
+        return 1;
     }
     if (poll) {
         std::string states;

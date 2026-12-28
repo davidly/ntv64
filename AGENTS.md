@@ -69,8 +69,10 @@ games/dma.py. Reference hashes in tests/raster.py use x64sc 3.9 PAL
 6569R3 with filtering, double size and double scan disabled. Load the
 generated PRG at $C000 at the BASIC prompt, run from $C000, and compare
 the 320x200 palette indices at (32,35) after 3,500,000 emulated clocks.
-The corresponding ntv64 rectangle starts at (32,36). Keep sprite enable
-after alignment so line 306 cannot interfere with the raster lock.
+The corresponding ntv64 rectangle starts at (32,36). For animated
+scroll probes, capture the next seven frames at 19,656-clock intervals.
+Compare frames 13 through 20 in ntv64. Keep sprite enable after
+alignment so line 306 cannot interfere with the raster lock.
 
 PAL demo checks
 ---------------

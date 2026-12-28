@@ -196,6 +196,12 @@ static int testKeyboard(SDL_Window *w) {
     key(SDLK_d);
     check(scan(0,0xfb)==6,"three-key ghosting");
     check(!joystick[0] && !joystick[1] && keys.empty(),"direct input isolation");
+    joystick[0]=4;
+    check(scan(0,255)==6,"joy 2 through ghosted keyboard");
+    joystick[0]=0;
+    joystick[1]=2;
+    check(scan(1,255)==6,"joy 1 through ghosted keyboard");
+    joystick[1]=0;
     SDL_Event focus{};
     focus.type=SDL_WINDOWEVENT;
     focus.window.event=SDL_WINDOWEVENT_FOCUS_LOST;

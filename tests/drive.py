@@ -31,13 +31,16 @@ def run(disk, drive, commands):
     return p.stdout
 
 
-def read_outer_track(track, raw=False):
+def read_track(track, raw=False):
     """Run a custom GCR reader in drive RAM via the CBM DOS command channel."""
-    # $0500. Enable byte-ready on SO, then step out from the directory
-    # at track 18. Select 32 clocks/byte. All sectors carry the same tag.
-    payload = bytes([0x78, 0xa9, 0xee, 0x8d, 0x0c, 0x1c, 0xa2, int(2*(track-18))])
+    # $0500. Enable byte-ready on SO, then step from the directory
+    # at track 18. Select the density zone via PB5 and PB6.
+    assert track != 18
+    zone = sum(track <= end for end in (17, 24, 30))
+    step = 1 if track > 18 else 3
+    payload = bytes([0x78, 0xa9, 0xee, 0x8d, 0x0c, 0x1c, 0xa2, int(2*abs(track-18))])
     payload += bytes.fromhex(
-        'ad 00 1c 18 69 01 29 03 09 04 8d 00 1c '  # step motor
+        f'ad 00 1c 18 69 {step:02x} 29 03 09 {4+32*zone:02x} 8d 00 1c '  # step motor
         'a0 00 88 d0 fd ca d0 eb '  # allow 1.28 ms before changing phase
         '2c 00 1c 30 fb 2c 00 1c 10 fb a2 00 '              # wait for sync to end
         'ad 01 1c 9d 00 06 e8 e0 05 f0 05 b8 50 fe d0 f0 '  # five bytes to $0600
@@ -104,7 +107,7 @@ def raw_tests(folder):
     listing = run(disk, 0, 'load "$",8\nlist\n')
     assert '"PROBE"' in listing and '663 BLOCKS FREE.' in listing, listing
     assert '12345' in run(disk, 0, 'load "probe",8\nrun\n').split()
-    result = run(disk, 1, read_outer_track(35.5, raw=True))
+    result = run(disk, 1, read_track(35.5, raw=True))
     raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
     assert raw == bytes.fromhex('55 e4 97 e9 d2'), result
     status = run(disk, 1, '10 print 5\nsave "a",8\nnew\n10 open15,8,15\n'
@@ -139,6 +142,53 @@ def error_tests(folder):
     print('1541 ROM returned DOS errors 20, 21, 22, 23, 27 and 29 for recorded faults')
 
 
+def format_tests(folder):
+    # Exercise the real ROM formatter on a nonempty save copy with a
+    # recorded read error. Check the result through both disk backends.
+    disk = folder / 'format.d64'
+    original = blank_disk() + bytes([5]) + bytes([1])*682
+    disk.write_bytes(original)
+    run(disk, 0, '10 print 42\nsave "old",8\n')
+    command = ('10 open15,8,15,"n0:startup,ab"\n'
+               '20 input#15,e,e$,t,s:print e;e$\n30 close15\nrun\n')
+    status = run(disk, 1, command)
+    assert '0 OK' in status, status
+    saved = disk.with_suffix('.saves.d64').read_bytes()
+    assert len(saved) == len(original) and saved[683*256:] == bytes([1])*683
+    for backend in (0, 1):
+        listing = run(disk, backend, 'load "$",8\nlist\n')
+        assert '"STARTUP' in listing and 'AB 2A' in listing, listing
+        assert '664 BLOCKS FREE.' in listing and '"OLD"' not in listing, listing
+    run(disk, 1, '10 print 98765\nsave "fresh",8\n')
+    assert '98765' in run(disk, 0, 'load "fresh",8\nrun\n').split()
+    assert disk.read_bytes() == original
+    print('1541 full format, disk ID, error reset, remount and save passed')
+
+
+def loader_tests(folder):
+    # The uploaded reader must catch five consecutive byte-ready pulses
+    # at 26, 28, 30 and 32 clocks per byte, on either side of track 18.
+    image = blank_disk()
+    groups = {17: '55 d6 b7 e9 d2', 19: '55 d7 37 e9 d2',
+              25: '55 d7 97 e9 d2', 31: '55 d7 57 e9 d2'}
+    offset = 0
+    for track in range(1, 36):
+        count = 21 if track <= 17 else 19 if track <= 24 else 18 if track <= 30 else 17
+        for _ in range(count):
+            if track in groups:
+                image[offset:offset+3] = bytes([track, 0x5a, 0x42])
+            offset += 256
+    for ext, data in [('d64', image), ('g64', raw_image(image))]:
+        disk = folder / f'loader.{ext}'
+        disk.write_bytes(data)
+        for track, group in groups.items():
+            result = run(disk, 1, read_track(track, raw=ext=='g64'))
+            raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
+            assert raw == bytes.fromhex(group), (track, ext, raw.hex(), result)
+        assert disk.read_bytes() == data
+    print('Uploaded 1541 reader passed all four D64 and G64 density zones')
+
+
 def geometry_tests(folder):
     # First GCR group encodes the data marker $07, track, $5a and $42.
     expected = {35: '55 e5 37 e9 d2', 40: '55 e4 97 e9 d2', 42: '55 e5 a7 e9 d2'}
@@ -151,7 +201,7 @@ def geometry_tests(folder):
                 image.extend(bytes([1])*(len(image)//256))
             disk = folder / f'outer{track}-{errors}.d64'
             disk.write_bytes(image)
-            result = run(disk, 1, read_outer_track(track))
+            result = run(disk, 1, read_track(track))
             raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
             assert raw == bytes.fromhex(group), (track, errors, raw, result)
             if track > 35:
@@ -188,6 +238,13 @@ def directory_tests(folder):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
+        from support import device
+        platter = Path(tmp) / 'platter.d64'
+        platter.write_bytes(blank_disk())
+        device('platter', cwd=tmp)
+        assert platter.read_bytes() == blank_disk()
+        format_tests(Path(tmp))
+        loader_tests(Path(tmp))
         raw_tests(Path(tmp))
         geometry_tests(Path(tmp))
         error_tests(Path(tmp))
