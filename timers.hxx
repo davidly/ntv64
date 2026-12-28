@@ -56,7 +56,7 @@ struct Chip {
         sp=data;
         if (!rise) return;
         cntEdge=true;
-        serialShift=uint8_t((serialShift<<1)|sp);
+        serialShift=uint8_t((serialShift<<1)|int(sp));
         if (++received==8) {
             received=0;
             sdr=serialShift;
