@@ -4,6 +4,17 @@
 #undef main
 #include <cassert>
 
+// reset() reads the C runtime environment. On Windows SDL_setenv can
+// update a different runtime's environment than std::getenv reads.
+static void selectVic(const char *model) {
+#ifdef _WIN32
+    int result=_putenv_s("NTV64_VIC",model);
+#else
+    int result=setenv("NTV64_VIC",model,1);
+#endif
+    assert(result==0);
+}
+
 static void prepare() {
     vic::capture=true;
     reset();
@@ -896,7 +907,7 @@ static void demo() {
     puts("128 collision pairs passed (16 second reads per chip differ from x64sc), 24 borders passed");
 
     // x64sc 3.9, MOS 6567R8, active area at (32,23) in a 384x247 capture.
-    SDL_setenv("NTV64_VIC","6567R8",1);
+    selectVic("6567R8");
     for (auto probe : {std::make_pair("games/ntsc14.prg",0xb0b39c76d6d2e4beULL),
                        std::make_pair("games/ntsc25.prg",0xc9cfb08d1289206fULL),
                        std::make_pair("games/ntsc36.prg",0x450b20349f73bdb5ULL),
@@ -907,7 +918,7 @@ static void demo() {
         frame();
         assert(activeHash(true)==probe.second);
     }
-    SDL_setenv("NTV64_VIC","6569",1);
+    selectVic("6569");
     puts("Four NTSC border probes matched x64sc");
 
     manifest=fopen("games/sprites.txt","r");
@@ -1376,9 +1387,12 @@ int main() {
     ++drive::balance;
     drive::catchUp();
     assert(drive::serial.r[0]==8 && drive::processor.pc==0x203 && !drive::balance);
+    // This drive used a private blank image. Disable it before the
+    // next reset tries to remount the frontend's empty disk.
+    drive::rom=nullptr;
     puts("PAL raster passed: all scroll offsets, DEN latch, reads, writes, IRQ and CIA time");
 
-    SDL_setenv("NTV64_VIC","6567R8",1);
+    selectVic("6567R8");
     for (unsigned i=0;i<8;++i) {
         for (unsigned extra=0;extra<=1;++extra) {
             prepare();
