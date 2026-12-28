@@ -36,7 +36,7 @@ inline uint8_t peek(uint16_t a) {
             return characterROM[a&4095];
         }
         if (a>=0xdf00 && reu::enabled) return reu::peek(a&31);
-        if (a>=0xdf00 && cart::hardware==cart::EasyFlash) return cart::ram[a&255];
+        if (a>=0xde00 && cart::drivesIO(a)) return cart::readIO(a);
         // Undriven IO1/IO2. Approximate the floating
         // data bus with high bits rather than retaining previous writes.
         if (a>=0xde00) return 0xff;

@@ -107,8 +107,132 @@ static void expansion() {
     puts("1750 REU stash, fetch, swap, verify, IRQ, autoload and fixed addresses passed");
 }
 
+static uint8_t readCart(unsigned address) {
+    cpu.pc=0x200;
+    memory[0x200]=0xad;
+    memory[0x201]=uint8_t(address);
+    memory[0x202]=uint8_t(address>>8);
+    cpu.emulate(4);
+    assert(cpu.pc==0x203);
+    return cpu.a;
+}
+
+static std::string banks(unsigned type,unsigned count) {
+    auto image=header(type,0,1);
+    unsigned size=type==1 || type==19 ? 8192 : 16384;
+    for (unsigned i=0;i<count;++i) {
+        auto block=chip(i,0x8000,0x10+i,size);
+        block[16+0x1e42]=char(0x20+i);
+        block[16+0x1f42]=char(0x30+i);
+        if (size==16384) block[16+8192]=char(0x40+i);
+        // NMI handler records its ROM bank, then jumps into low RAM.
+        const uint8_t handler[]={0xa9,uint8_t(i+1),0x8d,0,4,0x4c,0,3};
+        memcpy(&block[16+size-8192+0x100],handler,sizeof handler);
+        block[16+size-6]=0;
+        block[16+size-5]=char(0xe1);
+        block[16+size-4]=0;
+        block[16+size-3]=char(0xe2);
+        image+=block;
+    }
+    return image;
+}
+
+static void freezerTests() {
+    using banking::peek;
+    for (unsigned type:{1u,3u,20u}) {
+        assert(mount(banks(type,4)));
+        reset();
+        memory[0]=0x2f;
+        memory[1]=0x37;
+        memory[0x8000]=0xab;
+        if (type==1) {
+            assert(cart::mode==cart::Low && peek(0x8000)==0x10);
+            for (int b=0;b<4;++b) {
+                store(0xde42,1+8*b);
+                assert(peek(0x8000)==0x10+b && peek(0xa000)==0x10+b);
+                assert(readCart(0xdf42)==0x30+b);
+            }
+            store(0xde00,0x21);
+            store(0x8000,0xfa);
+            store(0xdf42,0x5a);
+            assert(peek(0x9f42)==0x5a && memory[0x8000]==0xab);
+            store(0x9f42,0xa5);
+            assert(readCart(0xdf42)==0xa5);
+        } else if (type==3) {
+            assert(cart::mode==cart::Both && peek(0xa000)==0x40);
+            store(0xdffe,0x43);
+            assert(cart::bank==0);
+            for (int b=0;b<4;++b) {
+                store(0xdfff,0x40+b);
+                assert(peek(0x8000)==0x10+b && peek(0xa000)==0x40+b);
+                assert(readCart(0xde42)==0x20+b && readCart(0xdf42)==0x30+b);
+            }
+        } else {
+            assert(cart::mode==cart::Ultimax && cpu.pc==0xe200);
+            store(0x9e42,0xbe);
+            assert(readCart(0xde42)==0x20 && peek(0x9e42)==0xbe);
+            store(0x8000,0xfa);
+            assert(memory[0x8000]==0xab);
+            for (int b=0;b<4;++b) {
+                store(0xde42,2+4*(b&1)+8*(b&2));
+                assert(peek(0x8000)==0x10+b && peek(0xa000)==0x40+b);
+                assert(readCart(0xde42)==0x20+b);
+            }
+        }
+        unsigned reg=type==3 ? 0xdfff : 0xde00;
+        uint8_t disable=type==3 ? 0xf2 : type==1 ? 0x46 : 9;
+        store(reg,disable);
+        store(reg,0);
+        assert(cart::mode==cart::Off && peek(0x8000)==0xab);
+        // Freeze with maskable interrupts disabled. The handler must
+        // restore the stack, mapping and PC via a RAM trampoline.
+        const uint8_t resume[]={0xa9,disable,0x8d,uint8_t(reg),uint8_t(reg>>8),0x40};
+        memcpy(memory+0x300,resume,sizeof resume);
+        cpu.pc=0x4567;
+        cpu.fInterruptDisable=true;
+        auto sp=cpu.sp;
+        for (int repeat=0;repeat<2;++repeat) {
+            memory[0x400]=0;
+            cart::freeze();
+            assert(cart::mode==cart::Ultimax && peek(0x8000)==(type==3 ? 0x12 : 0xfa));
+            cpu.emulate(7);
+            assert(cpu.pc==0xe100 && cpu.sp==uint8_t(sp-3));
+            cart::freeze();
+            cpu.emulate(21);
+            assert(memory[0x400]==(type==3 ? 3 : 1));
+            assert(cpu.pc==0x4567 && cpu.sp==sp && cart::mode==cart::Off);
+        }
+        reset();
+        assert(!cart::locked && !cart::nmiPending && cart::bank==0);
+        assert(!mount(banks(type,3)) && cart::hardware==type);
+    }
+    assert(!mount(banks(3,8)) && !mount(banks(20,4).substr(0,1000)));
+    assert(mount(banks(3,16)));
+    reset();
+    store(0xdfff,0x4f);
+    assert(peek(0xa000)==0x4f);
+    store(0xdfff,0x1f);
+    cpu.emulate(7);
+    assert(cpu.pc==0xe100 && cart::bank==15);
+    assert(mount(banks(20,8)));
+    reset();
+    store(0xde00,0x36);
+    assert(peek(0x8000)==0x17 && peek(0xa000)==0x47);
+    assert(mount(banks(19,128)));
+    reset();
+    store(0xde00,127);
+    assert(peek(0x8000)==0x8f);
+    store(0xde00,128);
+    assert(cart::mode==cart::Off);
+    store(0xde00,1);
+    assert(peek(0x8000)==0x11);
+    assert(!mount(banks(19,3)) && !mount(banks(1,5)));
+    puts("Action Replay, Final III, Super Snapshot, freezer NMI/RTI and Magic Desk passed");
+}
+
 int main() {
     expansion();
+    freezerTests();
     using banking::peek;
     auto low=header(0,0,1)+chip(0,0x8000,0x51);
 #ifndef NTV64_NO_FIRMWARE

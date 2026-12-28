@@ -139,8 +139,12 @@ static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a<0x8000 || (a>=0xa000 && a<0xd000)))
         return vic::floatingBus(cycles);
     if (a>=0xde00 && a<0xe000 && banking::io() &&
-        (a<0xdf00 || (!reu::enabled && cart::hardware!=cart::EasyFlash)))
-        return vic::floatingBus(cycles);
+        (a<0xdf00 || !reu::enabled) && !cart::drivesIO(a)) {
+        auto bus=vic::floatingBus(cycles);
+        // Action Replay also clocks the undriven IO1 bus on reads.
+        if (a<0xdf00 && cart::hardware==cart::ActionReplay) cart::write(a,bus);
+        return bus;
+    }
     if (a>=0xdf00 && a<=0xdfff && reu::enabled && banking::io())
         return reu::read(a&31);
     if (a<0xd000 || a>=0xde00 || !banking::io()) return banking::peek(a);
@@ -205,6 +209,11 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
 #endif
     if (!a) banking::floating=banking::port()&0xc0;
     if (a==0xff00 && reu::armed) reu::start();
+    if (cart::ramLow && (a&0xe000)==0x8000 && (cart::mode==cart::Ultimax ||
+        (cart::mode!=cart::Off && (banking::port()&3)==3))) {
+        cart::ram[a&8191]=v;
+        return;
+    }
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a&0xf000)!=0xd000) return;
     if ((a&0xf000)!=0xd000 || !banking::io()) {
         // REU fixed-address streams can overwrite glyphs in zero page.
@@ -664,7 +673,8 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
             if ((memory[0xd01a]&6) && memory[0xd015] && cycles>1)
                 vic::beforeAccess(cycles-1,4);
-            bool nmi=cia::chips[1].nmiReady() && !cia::chips[1].deferNmi;
+            bool nmi=cart::nmiPending || (cia::chips[1].nmiReady() && !cia::chips[1].deferNmi);
+            cart::nmiPending=false;
             cia::chips[1].deferNmi=false;
             bool masked=useOldMask ? oldMask : fInterruptDisable;
             useOldMask=false;

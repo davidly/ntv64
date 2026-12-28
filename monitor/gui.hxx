@@ -156,6 +156,11 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
         warp.update();
         releaseKeys();
     }
+    if (e.type==SDL_KEYDOWN && e.key.keysym.sym==SDLK_f &&
+        (e.key.keysym.mod&(KMOD_CTRL|KMOD_GUI)) && cart::freezer(cart::hardware)) {
+        if (!e.key.repeat) cart::freeze();
+        return true;
+    }
     // macOS may consume F11 for Show Desktop. Handle Command+Return
     // before joystick and matrix input so the game never sees Return.
     if (e.type==SDL_KEYDOWN && (e.key.keysym.sym==SDLK_F11 ||

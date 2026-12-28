@@ -742,8 +742,25 @@ player movement in both games and reads the zero page, color RAM,
 | CRT hardware | Supported behavior |
 | --- | --- |
 | Normal (0) | 8K and 16K ROMs, GAME/EXROM banking and Ultimax reset and VIC-II fetches |
+| Action Replay (1) | Four 8K banks, $DE00 control, 8K RAM and $DF00 RAM/ROM window |
+| Final Cartridge III (3) | Four or sixteen 16K banks, $DFFF control, ROM windows and NMI |
 | Ocean (5) | Bank selection at $DE00, mirrored 8K banks and the 512K layout |
+| Magic Desk (19) | Up to 128 contiguous 8K banks in power-of-two counts, $DE00 bank and disable |
+| Super Snapshot V5 (20) | Four or eight 16K banks, $DE00 control, 8K RAM and Ultimax reset |
 | EasyFlash (32) | Ultimax startup, $DE00 bank, $DE02 mode, $DF00–$DFFF SRAM |
+
+With Action Replay, Final Cartridge III or Super Snapshot V5 loaded,
+press **Command+F** on macOS or **Ctrl+F** in the monitor to press the
+cartridge freeze button. The cartridge supplies the NMI handler and any
+menu or resume commands. Final Cartridge III preserves the selected bank
+on freeze. Action Replay and Super Snapshot select bank zero with RAM at
+$8000. Reset restores the startup mapping.
+
+The new mappings were tested with generated CRT programs. Commercial
+freezer menus, desktops and fastloaders remain unverified. Freeze is
+sampled at an instruction boundary. Action Replay mode $22 approximates
+bus contention by exposing cartridge RAM. The optional Super Snapshot
+32K RAM expansion is not modeled.
 
 The loader accepts 64-byte CRT headers and 8K or 16K ROM packets.
 Unmapped Ultimax reads sample the VIC-II bus. Flash erase, programming and

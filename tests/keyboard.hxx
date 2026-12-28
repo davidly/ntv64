@@ -241,5 +241,23 @@ static int testKeyboard(SDL_Window *w) {
     check(onScreen("RESTORE TEXT INPUT"),"demo exit");
     puts("BASIC matrix demo passed");
 #endif
+    // The freezer shortcut must bypass joystick fire and matrix F.
+    for (auto mod:{KMOD_CTRL,KMOD_GUI}) {
+        cart::hardware=cart::ActionReplay;
+        cart::reset();
+        joystickMode=true;
+        directKeyboard=mod==KMOD_GUI;
+        SDL_Event e{};
+        e.type=SDL_KEYDOWN;
+        e.key.keysym.sym=SDLK_f;
+        e.key.keysym.mod=mod;
+        auto before=joystick[0];
+        handle(e,w);
+        check(cart::nmiPending && cart::mode==cart::Ultimax && joystick[0]==before,"freeze");
+        cart::reset();
+        e.key.repeat=1;
+        handle(e,w);
+        check(!cart::nmiPending,"freeze auto-repeat");
+    }
     return 0;
 }
