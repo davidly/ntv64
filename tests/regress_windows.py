@@ -33,6 +33,7 @@ def main():
                 shutil.copyfile(ci.root / script, script)
                 ci.run(sys.executable, script)
             ci.test('keyboard', 'mos6502.cxx', defines=('MONITOR', 'TEST_KEYBOARD'), sdl=True)
+            ci.test('cartridge', 'mos6502.cxx', sdl=True)
             ci.test('raster', 'mos6502.cxx', sdl=True)
         finally:
             os.chdir(ci.root)

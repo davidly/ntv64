@@ -23,14 +23,15 @@ def main():
     env = dict(os.environ, NTV64_MUTE='1', NTV64_1541='1', NTV64_AUTOWARP='1')
     with tempfile.TemporaryDirectory() as tmp:
         exe = build(Path(tmp), 'geos.cxx')
-        for mode in ('paint', 'write', 'reopen'):
+        for mode in ('paint', 'write', 'reopen', 'reu'):
+            env['NTV64_REU'] = '512' if mode == 'reu' else '0'
             folder = Path(tmp)/mode
             folder.mkdir()
             (folder/'boot-test.d64').write_bytes(boot)
             (folder/'apps-test.d64').write_bytes(apps)
             subprocess.run([exe, mode], cwd=folder, env=env, check=True,
                            timeout=180, stdin=subprocess.DEVNULL)
-            if mode != 'reopen':
+            if mode in ('paint', 'write'):
                 disks[mode+'.d64'] = (folder/'ready.d64').read_bytes()
             if mode == 'write':
                 apps = (folder/'apps-test.saves.d64').read_bytes()

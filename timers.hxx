@@ -2,87 +2,83 @@
 #include <cstdint>
 
 namespace cia {
+// Select original 6526 timing independently of the VIC revision.
+inline bool original=false;
 struct Timer {
     uint16_t latch=0xffff, count=0xffff;
     uint8_t control=0;
     bool toggle=true,pulse=false;
 
-    unsigned hold=0;
-
-    // PHI2 countdown starts after the control write crosses the CIA's
-    // input stages. Underflow reloads the latch and holds it for one
-    // clock. Cascaded B counts discrete A events instead of PHI2 clocks.
-    // Return all underflows so B can count multiple A events in one instruction.
-    unsigned advance(unsigned ticks,bool cascade=false) {
-        pulse=false;
-        if (!(control&1)) return 0;
-        if (!cascade && hold) {
-            if (ticks<=hold) { hold-=ticks; return 0; }
-            ticks-=hold;
-            hold=0;
-        }
-        unsigned first=count+unsigned(cascade || !count);
-        if (ticks<first) {
-            count-=ticks;
-            return 0;
-        }
-        ticks-=first;
-        unsigned period=latch+1u;
-        unsigned events=1;
-        if (control&8) {
-            control&=~1;
-            count=latch;
-            pulse=ticks==0;
-        } else {
-            events+=ticks/period;
-            unsigned rest=ticks%period;
-            pulse=rest==0;
-            hold=(!cascade && pulse && latch) ? 1 : 0;
-            count=latch-rest+unsigned(!cascade && rest!=0);
-        }
-        if (events&1) toggle=!toggle;
-        return events;
-    }
+    // Two PHI2 stages between a count request and the decrement. STOP
+    // leaves pending requests in flight. Reload cancels the next decrement.
+    unsigned stages=0,load=0;
     void configure(uint8_t value) {
         if ((value&1) && !(control&1)) toggle=true;
-        if (!(value&1)) hold=0;
-        else if (value&16) hold=3;
-        else if (!(control&1)) hold=2;
-        if (value&16) count=latch;
+        if (value&16) load=2;
         control=value&~16;
     }
+    bool clock(bool input) {
+        if (stages&2) --count;
+        stages=((stages&1)<<1)|((control&1) && input);
+        pulse=!count && (stages&2);
+        if (pulse) {
+            toggle=!toggle;
+            if (control&8) {
+                stages=0;
+                control&=~1;
+            }
+        }
+        if ((load && !--load) || pulse) {
+            count=latch;
+            stages&=1;
+        }
+        return pulse;
+    }
 };
-
 struct Chip {
     Timer timers[2];
     uint8_t mask=0,flags=0;
-    bool asserted=false,edge=false,late=false;
-    bool irqSampled() const { return asserted && !late; }
+    bool asserted=false,edge=false;
+    unsigned delay=0;
+    bool deferNmi=false;
+    bool readLast=false;
+    bool nmiReady() const { return edge && (!original || !delay); }
+    bool irqSampled() const { return asserted && !delay; }
     void update() {
         if (!asserted && (flags&mask)) asserted=edge=true;
     }
     void advance(unsigned cycles) {
-        auto& a=timers[0];
-        auto& b=timers[1];
-        unsigned events=a.advance((a.control&32) ? 0 : cycles);
-        // No external CNT pulses. The unconnected CNT input floats high.
-        unsigned mode=(b.control>>5)&3;
-        unsigned ticks=mode==0 ? cycles : mode==1 ? 0 : events;
-        if (events) flags|=1;
-        unsigned eventsB=b.advance(ticks,mode>=2);
-        if (eventsB) flags|=2;
-        // A newly asserted IRQ on the last CPU clock missed the poll.
-        bool earlierA=(mask&1) && events && (events>1 || !a.pulse);
-        bool earlierB=(mask&2) && eventsB &&
-                      (eventsB>1 || !b.pulse || (mode>=2 && !a.pulse));
-        bool wasAsserted=asserted;
-        update();
-        late=asserted && !wasAsserted && !earlierA && !earlierB;
+        auto& a=timers[0];auto& b=timers[1];
+        if (!cycles) return;
+        // Skip quiet clocks when B is idle and A cannot reach zero.
+        if (!b.stages && !b.load && !(b.control&1) && !a.load &&
+            ((!a.stages && !(a.control&1)) ||
+             (a.stages==3 && (a.control&33)==1 && a.count>cycles))) {
+            if (a.stages) a.count-=cycles;
+            delay=delay>cycles ? delay-cycles : 0;
+            readLast=a.pulse=b.pulse=false;
+            return;
+        }
+        for (unsigned i=0;i<cycles;++i) {
+            if (delay) --delay;
+            unsigned mode=(b.control>>5)&3;
+            if (a.clock(!(a.control&32))) flags|=1;
+            bool bPulse=b.clock(!mode || (mode>=2 && a.pulse));
+            if (bPulse && !(original && readLast)) flags|=2;
+            readLast=false;
+            if (!asserted && (flags&mask)) {
+                update();
+                delay=original?2:1;
+            }
+        }
     }
     uint8_t read(unsigned reg) {
         if (reg==13) {
-            uint8_t status=flags|(asserted ? 128 : 0);
-            asserted=late=false;
+            readLast=true;
+            uint8_t status=flags|(asserted && delay<2 ? 128 : 0);
+            if (delay==2) edge=false;
+            asserted=false;
+            delay=0;
             flags=0;
             return status;
         }
@@ -101,6 +97,8 @@ struct Chip {
                 t.latch=(t.latch&255)|(value<<8);
                 if (!(t.control&1)) t.count=t.latch;
             } else t.latch=(t.latch&0xff00)|value;
+            // Latch writes on the reload clock feed the counter too.
+            if (t.pulse) t.count=t.latch;
         }
     }
     uint8_t portB(uint8_t pins) const {

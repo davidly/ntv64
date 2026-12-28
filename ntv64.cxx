@@ -345,6 +345,15 @@ void diskTransfer(bool save) {
 
 // Rev 3 KERNAL. Observe CHROUT and feed the editor/GETIN one key at
 // a time. Let the ROM handle echo, cursor movement, quoting and scrolling.
+static bool pauseEditor() {
+#ifdef MONITOR
+    // A SYS routine can install a raster handler and return to READY.
+    return !vic::rasterEnabled();
+#else
+    return true;
+#endif
+}
+
 bool c64_service(uint16_t pc) {
     if (pc==0xa871 || pc==0xe12a) {
 #ifdef MONITOR
@@ -393,7 +402,7 @@ bool c64_service(uint16_t pc) {
             memory[0x277]=keys.front();
             keys.pop_front();
             memory[0xc6]=1;
-        } else if (pc==0xe5cd) return true;
+        } else if (pc==0xe5cd) return pauseEditor();
     }
     return false;
 }
@@ -413,6 +422,8 @@ static void reset() {
     memory[0xdc01]=255; // no physical keys held during ROM keyboard scan
     tod={};
     for (auto& chip:cia::chips) chip={};
+    const char *ciaModel=std::getenv("NTV64_CIA");
+    cia::original=ciaModel && !strcmp(ciaModel,"6526");
     const char *model=std::getenv("NTV64_VIC");
     vic::mos8565=model && !strcmp(model,"8565");
     vic::mos6569r1=model && !strcmp(model,"6569R1");
@@ -430,7 +441,17 @@ static void reset() {
     clearControls();
     joystickMode=diskProgram=diskJoystick=false;
     cpu={};
+    cart::reset();
+    const char *expansion=std::getenv("NTV64_REU");
+    reu::reset(cart::mode==cart::Off && expansion && !strcmp(expansion,"512"));
     cpu.power_on();
+    if (cart::mode==cart::Ultimax) cpu.pc=banking::peek(0xfffc)+256*banking::peek(0xfffd);
+    if (cart::mode!=cart::Off) {
+        joystickMode=true;
+#ifdef MONITOR
+        audio.paceProgram=true;
+#endif
+    }
     if (drive::enabled()) drive::mount(disk.rawImage(),dos1541Rom,&disk);
     keys.clear();
     waiting=stopRequested=false;
@@ -448,7 +469,7 @@ static void runSlice() {
     }
     checkInput=true;
     unsigned cycles=cpu.emulate(audio.slice());
-    waiting=cpu.pc==0xe5cd && banking::kernal() && !memory[0xc6] && keys.empty();
+    waiting=cpu.pc==0xe5cd && pauseEditor() && banking::kernal() && !memory[0xc6] && keys.empty();
     audio.finish(cycles,waiting);
 }
 
@@ -473,12 +494,20 @@ static bool installBasic(const std::vector<uint8_t>& bytes) {
     size_t start=padded ? 3 : 2;
     if (bytes.size()>start+0x10000-base) return false;
     size_t pos=start;
+    bool relink=false;
     for (;;) {
         if (pos+2>bytes.size()) return false;
         size_t link=bytes[pos]+256*bytes[pos+1];
         if (!link) break;
         if (link<base || pos+5>bytes.size()) return false;
         size_t next=link-base+start;
+        // Some SYS launchers point at the line terminator. BASIC
+        // rebuilds this link from the terminating zero when loading.
+        if (pos==start && bytes[pos+4]==0x9e && next>=pos+5 && next+2<bytes.size() &&
+            !bytes[next] && !bytes[next+1] && !bytes[next+2] && bytes[next-1]) {
+            ++next;
+            relink=true;
+        }
         if (next<pos+5 || next>bytes.size() || bytes[next-1]!=0) return false;
         pos=next;
     }
@@ -491,6 +520,10 @@ static bool installBasic(const std::vector<uint8_t>& bytes) {
     while (!waiting) runSlice();
     if (padded) memory[base-1]=0;
     for (size_t i=start;i<bytes.size();++i) banking::ram(base+i-start)=bytes[i];
+    if (relink) {
+        memory[base]=(base+pos-start)&255;
+        memory[base+1]=(base+pos-start)>>8;
+    }
     size_t end=base+(bytes.size()>limit ? pos : bytes.size()-start);
     joystickMode=launcher;
     for (int addr:{0x2d,0x2f,0x31}) {
@@ -541,6 +574,14 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
     if (entry && ext!=".d64") {
         fprintf(stderr,"A disk entry requires a .d64 image.\n");
         return false;
+    }
+    if (ext==".crt") {
+        if (!cart::load(file)) {
+            fprintf(stderr,"%s: invalid or unsupported C64 cartridge\n",path);
+            return false;
+        }
+        reset();
+        return true;
     }
     if (ext==".prg" || ext==".d64") {
         std::vector<uint8_t> bytes;
@@ -600,7 +641,7 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
 #ifndef MONITOR
 int main(int argc,char **argv) {
     if (argc>3 || (argc>=2 && argv[1][0]=='-')) {
-        fprintf(stderr,"Usage: ntv64 [program.bas | program.prg | disk.d64 [name]]\n");
+        fprintf(stderr,"Usage: ntv64 [program.bas | program.prg | cartridge.crt | disk.d64 [name]]\n");
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     SDL_SetMainReady();

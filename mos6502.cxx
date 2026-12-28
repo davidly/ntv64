@@ -136,14 +136,26 @@ static uint8_t readByte(uint16_t a,unsigned cycles) {
 #ifdef TEST_6502
     return memory[a]; // Flat 64K address space for standalone CPU vectors.
 #endif
+    if (cart::mode==cart::Ultimax && a>=0x1000 && (a<0x8000 || (a>=0xa000 && a<0xd000)))
+        return vic::floatingBus(cycles);
+    if (a>=0xde00 && a<0xe000 && banking::io() &&
+        (a<0xdf00 || (!reu::enabled && cart::hardware!=cart::EasyFlash)))
+        return vic::floatingBus(cycles);
+    if (a>=0xdf00 && a<=0xdfff && reu::enabled && banking::io())
+        return reu::read(a&31);
     if (a<0xd000 || a>=0xde00 || !banking::io()) return banking::peek(a);
-    if (a==0xd019) return memory[a]|(vic::irqPending() ? 128 : 0);
+    if (a==0xd019 && memory[0xd015] && cycles>1) vic::beforeAccess(cycles-1,4);
+    if (a==0xd01a) return memory[a]|0xf0;
+    if (a==0xd019) return memory[a]|0x70|(vic::irqPending() ? 128 : 0);
     // Sample the final bus cycle of the read, before the next instruction.
     if (a==0xd012) return uint8_t(vic::line(cycles ? cycles-1 : 0));
     if (a==0xd011) return (memory[a]&127)|((vic::line(cycles ? cycles-1 : 0)>>1)&128);
     if (a==0xd01e || a==0xd01f) {
-        vic::beforeAccess(cycles,4);
+        // The collision latch trails the sprite shifter by one clock.
+        if (cycles>1) vic::beforeAccess(cycles-1,4);
         uint8_t latch=memory[a];
+        // The latch is cleared at the end of the read, after sampling.
+        if (cycles) vic::beforeAccess(cycles,8);
         memory[a]=0;
         return latch;
     }
@@ -177,12 +189,16 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
     memory[a]=v;
     return;
 #endif
+    if (a==0xff00 && reu::armed) reu::start();
+    if (cart::mode==cart::Ultimax && a>=0x1000 && (a&0xf000)!=0xd000) return;
     if ((a&0xf000)!=0xd000 || !banking::io()) {
         if (a>=0x200 && (a&0xc000)==vic::bank()) vic::beforeAccess(cycles);
         banking::ram(a)=v;
         return;
     }
-    if (a>=0xde00 || a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
+    if (a>=0xdf00 && reu::enabled) return reu::write(a&31,v);
+    if (a>=0xde00) return cart::write(a,v);
+    if (a==0xd013 || a==0xd014 || a==0xd01e || a==0xd01f) return;
     if ((a&0xfe00)==0xdc00) {
         a&=0xff0f;
         if (cia::timerRegister(a&15)) {
@@ -191,6 +207,13 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         }
     }
     if (a==0xdc08 || a==0xdc0b) todWrite(a);
+#ifdef TEST_VICE
+    if (a==0xd7ff) {
+        extern int testResult;
+        if (testResult<0) testResult=v;
+        return;
+    }
+#endif
     if (a>=0xd400 && a<0xd800) {
         a=0xd400+(a&31);
         sid_write(a&31,v,cycles);
@@ -207,7 +230,7 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
         }
     }
     if (a==0xd019) {
-        memory[a]&=~(v&9);
+        memory[a]&=~(v&15);
         return;
     }
     memory[a]=v;
@@ -448,6 +471,14 @@ static inline void tick(unsigned& elapsed,unsigned count,unsigned mask=0) {
     elapsed+=count;
 }
 
+// NMOS indexed STA reads the provisional address even without a carry.
+// On I/O pages this can acknowledge an interrupt before the final write.
+static uint16_t indexed_store(uint16_t base,uint8_t index,unsigned cycles) {
+    uint16_t target=base+index;
+    (void)readByte((base&0xff00)|(target&255),cycles-1);
+    return target;
+}
+
 // On a page crossing the CPU reads once before correcting the high byte.
 static uint16_t indexed_read(uint16_t base, uint8_t index, unsigned &cycles)
 {
@@ -588,8 +619,31 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
         } else {
             vic::finishLines(cycles);
-            bool nmi=cia::chips[1].edge;
-            bool request=cia::chips[0].irqSampled() || vic::irqSampled(cycles);
+            if (reu::active) {
+                // DMA owns the CPU bus, but VIC fetches, CIA timers and the
+                // drive keep running. Respect the current ROM/I/O mapping.
+                unsigned op=reu::reg[1]&3;
+                uint16_t addr=reu::host;
+                auto& external=reu::ram[reu::address];
+                uint8_t value=0;
+                if (op!=1) value=addr<2 ? vic::hiddenRAM[addr] : readByte(addr,cycles);
+                tick(cycles,1);
+                if (op==2) tick(cycles,1);
+                if (op==1 || op==2) {
+                    if (addr<2) vic::hiddenRAM[addr]=external;
+                    else set_byte(addr,external,cycles);
+                }
+                if (op==0 || op==2) std::swap(value,external);
+                reu::advance(op==3 && value!=external);
+                continue;
+            }
+            if ((memory[0xd01a]&6) && memory[0xd015] && cycles>1)
+                vic::beforeAccess(cycles-1,4);
+            bool nmi=cia::chips[1].nmiReady() && !cia::chips[1].deferNmi;
+            cia::chips[1].deferNmi=false;
+            bool request=(reu::enabled && (reu::reg[0]&128)) || cia::chips[0].irqSampled() || vic::irqSampled(cycles);
+            // PB4 can change the opcode fetched from VIC I/O after the IRQ poll.
+            if (vic::pen.pulse) vic::pen.clock(vic::line(cycles),(vic::phase+cycles)%vic::lineCycles);
             if (nmi || (request && !fInterruptDisable)) {
                 cia::chips[1].edge=false;
                 if (drive::enabled()) {
@@ -621,7 +675,7 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                           pc==0xf1ca || pc==0xf333 || pc==0xf32f || pc==0xf157 || pc==0xf13e) &&
                          banking::kernal() && diskChannel(pc);
             if (!channel && (pc==0xe12a || pc==0xe5cd || pc==0xf1ca || pc==0xf13e || pc==0xf6ef ||
-                 (pc==0xa871 && (banking::port()&3)==3)) && banking::kernal() && c64_service(pc)) break;
+                 (pc==0xa871 && cart::mode!=cart::Both && (banking::port()&3)==3)) && banking::kernal() && c64_service(pc)) break;
             // Intercept the ROM routines after the indirect LOAD/SAVE vectors
             // so programs can install their own handlers at $0330/$0332.
             // Rev 3 LOAD prints SEARCHING before $F4C4. Skip only the
@@ -744,7 +798,13 @@ _branch:
                 uint16_t next=pc+2;
                 pc=next+int8_t(get_byte(pc+1));
                 unsigned extra=1+((next^pc)>>8!=0);
+                // A taken branch polls before its last clock unless it
+                // crosses a page. Preserve a late edge across emulate calls.
+                auto& chip=cia::chips[1];
+                bool sampled=chip.nmiReady();
                 tick(cycles,extra);
+                if (!drive::running && extra==1 && !sampled && chip.nmiReady())
+                    chip.deferNmi=true;
                 continue;
             }
             case 0x18: { fCarry = false; break; } // clc
@@ -790,13 +850,13 @@ _branch:
             case 0x81: { address = get_word_pagewrap(uint8_t(get_byte(cpu.pc+1)+cpu.x),cycles); goto _st_complete; } /* sta (a8, x) */
             case 0x84: case 0x85: case 0x86: { address = get_byte( cpu.pc + 1 ); goto _st_complete; }             /* sty/sta/stx a8 */
             case 0x8c: case 0x8d: case 0x8e: { address = get_word(cpu.pc + 1,cycles); goto _st_complete; }             /* sty/sta/stx a16 */
-            case 0x91: { address = cpu.y + get_word_pagewrap(get_byte(cpu.pc+1),cycles); goto _st_complete; }               /* sta (a8), y */
+            case 0x91: { address = indexed_store(get_word_pagewrap(get_byte(cpu.pc+1),cycles),cpu.y,cycles); goto _st_complete; }               /* sta (a8), y */
             case 0x94: case 0x95: { address = (uint8_t) ( get_byte( cpu.pc + 1 ) + cpu.x ); goto _st_complete; }  /* sta/sty a8, x */
             case 0x96: { address = (uint8_t) ( get_byte( cpu.pc + 1 ) + cpu.y ); goto _st_complete; }             /* stx a8, y */
-            case 0x99: { address = get_word(cpu.pc + 1,cycles) + cpu.y; goto _st_complete; }                           /* sta a16, y */
+            case 0x99: { address = indexed_store(get_word(cpu.pc + 1,cycles),cpu.y,cycles); goto _st_complete; }                           /* sta a16, y */
             case 0x9d:                                                                                            /* sta a16, x */
             {
-                address = get_word(cpu.pc + 1,cycles) + cpu.x;
+                address = indexed_store(get_word(cpu.pc + 1,cycles),cpu.x,cycles);
 _st_complete:
                 set_byte( address, ( op & 1 ) ? cpu.a : ( op & 2 ) ? cpu.x : cpu.y, cycles );
                 break;

@@ -15,6 +15,7 @@ static void prepare() {
     memset(memory+cpu.pc,0xea,12000);
     memory[0xd011]=0x1b;
     cia::chips[0].timers[0].control=1;
+    cia::chips[0].timers[0].stages=3;
 }
 static unsigned step(unsigned offset, int op) {
     prepare();
@@ -188,6 +189,16 @@ static void horizontalEffects() {
     for (int x=56;x<72;++x)
         assert(bool(vic::picture()[dot(100,x)]&vic::foreground)==(x==60 || x==64));
 
+    // The upper border hides the picture but the collision latch still runs.
+    prepare();
+    memory[0xd018]=0x12;
+    memory[0x7f8]=memory[0x7f9]=0x30;
+    memset(memory+0xc00,0xff,3);
+    memory[0xd000]=memory[0xd002]=80;
+    spritesOn(3,12);
+    cpu.emulate(15*63);
+    assert(memory[0xd01e]==3);
+
     // Two solid sprites overlap x=56..79. Read and clear the collision
     // latch before the row ends, then verify the remaining dots keep the new color.
     prepare();
@@ -205,6 +216,10 @@ static void horizontalEffects() {
     assert(memory[0xd01e]==3);
     cpu.emulate(4);
     assert(cpu.a==3 && memory[0xd01e]==0);
+    assert(memory[0xd019]&4); // Reading the collision does not clear its IRQ.
+    memory[0xd01a]=4;
+    assert(vic::irqPending());
+    memory[0xd01a]=0;
     completeFrame();
 
     for (int x=56;x<80;++x)
@@ -436,14 +451,14 @@ static void xTests() {
         memset(memory+0xc00,255,63);
         spritesOn(1,99);
     };
-    // Cycle 24 ends just before X=92. A match one dot earlier
-    // survives the store, while one dot later uses the new position.
-    for (int x:{91,93}) {
+    // The cycle 24 store takes effect at X=88. The old match at 87
+    // survives, while the match at 88 uses the new position.
+    for (int x:{87,88}) {
         start(x);
         storeAt(100,24,0xd000,160);
         completeFrame();
-        assert(bool(vic::completed()[dot(100,67)])==(x==91));
-        assert(bool(vic::completed()[dot(100,136)])==(x==93));
+        assert(bool(vic::completed()[dot(100,63)])==(x==87));
+        assert(bool(vic::completed()[dot(100,136)])==(x==88));
     }
     for (int clock:{20,25,32}) {
         start(80);
@@ -456,7 +471,7 @@ static void xTests() {
         }
     }
     // Four dots per pair. The store lands three dots into pair 01.
-    start(89);
+    start(85);
     memory[0xd01c]=memory[0xd01d]=1;
     memory[0xd025]=2;
     memory[0xd026]=4;
@@ -465,7 +480,7 @@ static void xTests() {
     completeFrame();
     const int colors[]={3,8,5,0};
     for (int x=0;x<320;++x) {
-        int expected=x>=65 && x<113 ? colors[((x-65)/4)%4] : 0;
+        int expected=x>=61 && x<109 ? colors[((x-61)/4)%4] : 0;
         assert(vic::completed()[dot(100,x)]==expected);
     }
     // A new target behind the beam is missed until the following row.
@@ -815,7 +830,7 @@ static void lightPenTests() {
         cpu.pc=0x2000;
         memcpy(memory+cpu.pc,readAck,sizeof readAck);
         cpu.emulate(10);
-        assert(cpu.a==0x89 && memory[0xd019]==1);
+        assert(cpu.a==0xf9 && memory[0xd019]==1);
         vic::pen.aim=101*63+20;
         vic::pen.aimX=80;
         cpu.pc=0x2000;
@@ -911,6 +926,33 @@ static void unstableOpcodes() {
 }
 
 static void timerInterrupts() {
+    // CIA2 NMI becomes visible on cycle three of a taken BNE. Only
+    // the page-crossing branch polls again before the target opcode.
+    bool saved=cia::original;
+    for (bool cross : {false,true}) {
+        prepare();
+        cia::original=true;
+        cpu.pc=cross ? 0x20fd : 0x2000;
+        cpu.fZero=false;
+        memory[cpu.pc]=0xd0;
+        memory[cpu.pc+1]=2;
+        vic::hiddenRAM[0xfffa]=0;
+        vic::hiddenRAM[0xfffb]=0x30;
+        auto& chip=cia::chips[1];
+        chip.write(13,129);
+        chip.timers[0].control=9;
+        chip.timers[0].stages=3;
+        chip.timers[0].count=1;
+        cpu.emulate(1);
+        assert(cpu.pc==(cross ? 0x2101 : 0x2004));
+        if (!cross) {
+            cpu.emulate(1);
+            assert(cpu.pc==0x2005);
+        }
+        cpu.emulate(1);
+        assert(cpu.pc==0x3000);
+    }
+    cia::original=saved;
     // x64sc PAL, CIA1 one-shot with force load. CLI followed by NOPs.
     // At IRQ entry the saved PC identifies the last completed NOP.
     for (int latch=6;latch<30;++latch) {
@@ -930,7 +972,41 @@ static void timerInterrupts() {
     }
 }
 
+static void busReads() {
+    prepare();
+    // The first, eleventh, sixteenth and fifty-sixth PAL cycles fetch
+    // a sprite pointer, refresh data, an ECM idle byte and an idle byte.
+    memory[0xd018]=0x10;
+    memory[0xd011]=0x40;
+    memory[0x7fb]=12;
+    memory[0x3ffa]=34;
+    memory[0x39ff]=56;
+    memory[0x3fff]=78;
+    vic::phase=63;
+    assert(vic::floatingBus(1)==12);
+    assert(vic::floatingBus(11)==34);
+    assert(vic::floatingBus(16)==56);
+    assert(vic::floatingBus(56)==78);
+
+    for (int op:{0x91,0x99,0x9d}) {
+        prepare();
+        // STA $DCFD,index reads $DC0D before carrying into $DD0D.
+        cpu.x=cpu.y=16;
+        memory[0x2000]=op;
+        memory[0x2001]=op==0x91 ? 2 : 0xfd;
+        memory[2]=0xfd;
+        memory[3]=memory[0x2002]=0xdc;
+        cia::chips[0].flags=1;
+        cia::chips[1].flags=2;
+        cpu.a=0x81;
+        assert(cpu.emulate(1)==(op==0x91 ? 6:5));
+        assert(!cia::chips[0].flags && cia::chips[1].flags==2);
+        assert(cia::chips[1].mask==1);
+    }
+}
+
 int main() {
+    busReads();
     unstableOpcodes();
     timerInterrupts();
     // End a NOP on either side of the IRQ poll, including frame wrap.

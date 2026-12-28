@@ -60,7 +60,7 @@ static void check(const char *label,int x,int y,int w,int h,uint32_t expected) {
 int main(int argc,char **argv) {
     if (argc!=2) return 1;
     std::string mode=argv[1];
-    if (mode!="paint" && mode!="write" && mode!="reopen") return 1;
+    if (mode!="paint" && mode!="write" && mode!="reopen" && mode!="reu") return 1;
     vic::capture=true;
     reset();
     if (!loadProgram("boot-test.d64","GEOS")) return 1;
@@ -71,6 +71,28 @@ int main(int argc,char **argv) {
     if (audio.warping() || vic::frames<4200 || vic::frames>4750) return 1;
     audio.paceProgram=false;
     frames(4800-vic::frames);
+    if (mode=="reu") {
+        point(164,57); // Configure
+        click(); click(); frames(1300);
+        check("512K detected",219,144,115,14,0xc9d46b5d);
+        point(145,129); // Release the default drive C allocation.
+        click(); frames(160);
+        point(295,86); // Drive B, RAM 1571
+        click(); frames(220);
+        point(10,7); click(); frames(55);
+        point(20,34); click(); frames(1550); // File / Quit
+        point(291,77); click(); frames(480);
+        check("Empty RAM disk",46,52,244,25,0xa8f02ef5);
+        point(291,36); click(); frames(450);
+        point(164,96); // Copy Preference Manager to B.
+        click(); frames(42); click(); frames(30);
+        point(291,77); click(); frames(1400);
+        click(); frames(440);
+        check("RAM disk directory",46,52,244,65,0x3fddeb35);
+        point(52,57); click(); click(); frames(560);
+        check("Preference Manager from RAM",165,65,125,43,0x13d567c9);
+        return 0;
+    }
     point(291,36);
     SDL_Event e{};
     e.type=SDL_DROPFILE;

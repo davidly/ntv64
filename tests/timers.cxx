@@ -3,10 +3,11 @@
 #include "timers.hxx"
 
 int main() {
-    // PAL x64sc register sweeps. Sample each offset in a separate run
+    // PAL register sweeps for both interrupt delays. Sample each offset in a separate run
     // because reading the interrupt control register clears the flags.
-    for (int timer=0;timer<2;++timer) for (int force : {0,16})
+    for (bool original : {false,true}) for (int timer=0;timer<2;++timer) for (int force : {0,16})
         for (int once : {0,8}) for (int clock=4;clock<=31;++clock) {
+            cia::original=original;
             cia::Chip probe;
             probe.write(4+timer*2,12);
             probe.write(5+timer*2,0);
@@ -20,10 +21,42 @@ int main() {
                 expected=once || !phase ? 12 : 13-phase;
             }
             assert(probe.read(4+timer*2)==expected);
-            assert(probe.irqSampled()==(clock>first));
-            assert(probe.read(13)==(clock>=first ? (128|(1<<timer)) : 0));
+            assert(probe.irqSampled()==(clock>first+original));
+            int source=clock>=first ? 1<<timer : 0;
+            assert(probe.read(13)==(source|(clock>=first+original?128:0)));
             assert(!probe.irqSampled());
         }
+    cia::original=false;
+    // x64sc PAL, start A from zero with a new low latch. At clock
+    // six the first pulse has reached B, even for a 12-cycle latch.
+    for (int latch:{1,2,3,12}) {
+        cia::Chip t;
+        t.write(4,0); t.write(5,0);
+        t.write(6,200); t.write(7,0);
+        t.write(15,0x51);
+        t.write(4,latch);
+        t.write(14,0x17);
+        t.advance(3);
+        assert(t.read(6)==200);
+        t.advance(1);
+        assert(t.read(6)==199);
+        t.advance(2);
+        assert(t.read(6)==(latch==1 ? 198:199));
+        assert(t.portB(255)==(latch==1 || latch==12 ? 191:255));
+    }
+    // A low-byte write during a zero underflow changes that reload.
+    for (int reg : {4,6}) {
+        cia::Chip t;
+        t.write(reg,0);
+        t.write(reg+1,0);
+        t.write(14+(reg-4)/2,17);
+        t.advance(2);
+        assert(t.read(13)==(reg==4 ? 1 : 2));
+        t.write(reg,12);
+        assert(t.read(reg)==12);
+        t.advance(2);
+        assert(t.read(reg)==11);
+    }
     cia::Chip c;
     c.write(4,9);
     c.write(5,0);
@@ -36,16 +69,21 @@ int main() {
     c.write(13,129);
     assert(c.asserted && c.read(13)==129 && !c.asserted && c.read(13)==0);
     c.write(13,1);
+    c.advance(1); // leave the underflow reload cycle
     c.write(4,2);
+    assert(c.read(4)==9);
     c.write(5,0);
     assert(c.read(4)==9); // writing the latch while running
-    c.advance(10);
+    c.advance(9);
     assert(c.read(4)==2 && c.read(13)==1);
     c.write(14,0);
     c.advance(20);
-    assert(c.read(4)==2);
+    assert(c.read(4)==1);
     c.write(4,7);
     c.write(14,16);
+    c.advance(1);
+    assert(c.read(4)==1);
+    c.advance(1);
     assert(c.read(4)==7 && c.read(14)==0);
     c.write(14,9);
     c.advance(100);
@@ -61,6 +99,8 @@ int main() {
     c.write(15,65);
     c.write(13,130);
     c.advance(24);
+    assert(c.read(6)==0 && !c.asserted);
+    c.advance(1); // third A underflow at 25, still in transit to B
     assert(c.read(6)==0 && !c.asserted);
     c.advance(1);
     assert(c.read(6)==2 && c.read(13)==131);

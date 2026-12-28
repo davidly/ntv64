@@ -636,6 +636,102 @@ The first run downloads about 1.1 GiB. Subsequent runs reuse the files.
 ./tests/regress.sh "$HOME/.cache/ntv64/6502-2f6980a"
 ```
 
+## Cartridges
+
+Both frontends accept a C64 CRT container as the program argument. Use
+the monitor for graphics and joystick input. Press F to start either
+game below and use WASD to move. Reset keeps the cartridge inserted
+and restores the startup bank. Restart without the CRT to remove it.
+
+```sh
+./monitor/monitor games/extras/stercore_xd.crt
+./monitor/monitor games/extras/death_weapon.crt
+./monitor/monitor games/extras/dead_test.crt
+```
+
+These optional images stay outside Git. Place the CRT files from
+[Stercore XD](https://github.com/C64CD/Stercore-XD-C64/tree/c550394),
+[Death Weapon](https://github.com/C64CD/Death-Weapon-C64/tree/4a2936e)
+and [Dead Test](https://github.com/c1570/c64-dead-test/tree/2ace2c0)
+in `games/extras` to include them in `./tests/extras.sh`. It checks
+player movement in both games and reads the zero page, color RAM,
+4K RAM and CIA1 Timer A results from the diagnostic screen.
+
+| CRT hardware | Supported behavior |
+| --- | --- |
+| Normal (0) | 8K and 16K ROMs, GAME/EXROM banking and Ultimax reset and VIC-II fetches |
+| Ocean (5) | Bank selection at $DE00, mirrored 8K banks and the 512K layout |
+| EasyFlash (32) | Ultimax startup, $DE00 bank, $DE02 mode, $DF00–$DFFF SRAM |
+
+The loader accepts 64-byte CRT headers and 8K or 16K ROM packets.
+Unmapped Ultimax reads sample the VIC-II bus. Flash erase, programming and
+persistent cartridge saves are unsupported. The generated tests in
+`tests/cartridge.cxx` exercise these mappings and malformed images
+without distributing any cartridge software. See the
+[6510 banking table](https://www.c64-wiki.com/wiki/Bank_Switching)
+and [EasyFlash programmer's reference](https://skoe.de/easyflash/files/devdocs/EasyFlash-ProgRef.pdf).
+
+### EasyFlash and hardware diagnostics
+
+For a bank-switched application, place the author's
+[ternary.c64 release](https://github.com/demartinogiuseppe/ternary.c64/releases)
+in `games/extras/gen.crt`. Start it with `./monitor/monitor games/extras/gen.crt`.
+Press Return at the prompt for the default passage. Hold Page Down
+(Fn+Down on Mac) to speed up inference. For a custom prompt, enable
+direct keyboard input with F12 so the joystick bindings release WASD
+and F. The tested image uses 22 banks and has SHA-256
+`395227d37cc0c2eae1e6916bd8fdf130ab6b402c854a9a5a8ec85f88e3616f1e`.
+
+The optional runner uses selected PAL exit-code tests from
+[VICE-testprogs](https://github.com/libsidplayfp/VICE-testprogs/tree/e7aa2aab2e5ac4208fcd53acd4bb237902149e4f).
+Keep this checkout outside ntv64. With the local ROMs and SDL2 installed,
+run the following from the ntv64 root.
+
+```sh
+git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
+git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
+git -C ../VICE-testprogs sparse-checkout set CIA VICII C64/carts/ef-test
+python3 tests/vice.py ../VICE-testprogs
+python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
+```
+
+Only the test build intercepts writes to $D7FF. The default run checks
+57 passing cases. `--survey` also runs 3 known mismatches and reports
+them separately. A timeout, missing file, crash or regression fails the
+run. The optional `--model` test submits an empty prompt, waits for
+completion and verifies the screen text against a stored digest.
+
+| PAL diagnostics | Passed | Open |
+| --- | ---: | ---: |
+| EasyFlash banking | 1 | 0 |
+| CIA | 36 | 1 |
+| VIC-II | 20 | 2 |
+
+The exact cases and cycle budgets are in [tests/vice.txt](tests/vice.txt).
+The remaining failures are CIA2 interrupt register reads during NMI
+(`dd0dtest`) and two sprite collision tests in `VICII/spritex`
+(`demusinterruptus` and `testsuite`). The separate VICE
+EAPI test requires an injected flash programming library and is outside
+this set.
+
+## RAM expansion
+
+Set `NTV64_REU=512` to emulate a Commodore 1750 with 512 KiB of
+volatile RAM. The expansion is off by default and disabled when a CRT
+is present. It supports stash, fetch, swap and verify, fixed addresses,
+autoload, $FF00 triggering and interrupts. DMA pauses CPU execution
+while the VIC, CIAs and drive continue. Individual bus cycles and
+verify failures near the end of a transfer are approximate.
+
+```sh
+NTV64_REU=512 NTV64_1541=1 ./monitor/monitor games/geos/GEOS64.D64 GEOS
+```
+
+On the GEOS system disk, open CONFIGURE. Select **No Drive** for C to
+free its allocation, then **RAM 1571** for B. Choose **file → quit**.
+Click drive B to open a 331 KB RAM disk. A RAM disk loses its contents
+when the emulator exits. Copy files back to a writable D64 first.
+
 ## GEOS 64
 
 Use your personal copy of the [CBM Files GEOS 64 1541 archive](https://www.cbmfiles.com/geos/geos-13.php).
@@ -647,8 +743,9 @@ python3 tests/geos.py ~/Downloads/GEOS64.ZIP --output games/geos
 NTV64_1541=1 ./monitor/monitor games/geos/GEOS64.D64 GEOS
 ```
 
-The optional test boots three times, launches geoPaint and geoWrite, types
+The optional test boots four times, launches geoPaint and geoWrite, types
 a document, closes it and verifies the rendered text after a fresh boot.
+It also copies Preference Manager onto a RAM 1571 and launches it there.
 It uses temporary copies. The Applications disk has little free space,
 so each working copy removes the other application through the desktop.
 The optional output directory must be new. It receives the system disk
@@ -672,8 +769,7 @@ icon to open it. Toggle F12 for typing and back again for pointer control.
 Disk changes require an idle emulated 1541 and a standard 35-track D64.
 They preserve the running drive program. Writes use the disk's adjacent
 `.saves.d64` copy. When I/O is visible, the unpopulated expansion ports
-at $DE00–$DFFF return $FF and ignore writes. This approximates the bus
-for expansion detection. RAM expansion hardware is unsupported.
+at $DE00–$DFFF sample VIC-II phase-one fetches and ignore writes.
 
 ## Native C compiler benchmarks
 
@@ -836,7 +932,12 @@ counter, set its reload latch, force a load, start or stop it, and select
 one-shot or continuous operation. Timer B can count Timer A underflows.
 The timers support pulse and toggle output on PB6 and PB7. Reading the
 interrupt control register acknowledges the pending sources. CIA1 drives
-IRQ and CIA2 drives edge-triggered NMI.
+IRQ and CIA2 drives edge-triggered NMI. Set `NTV64_CIA=6526` for the
+original chip's extra clock of interrupt delay. The default keeps the
+shorter delay. Both models track pending counts after a stop, delayed
+force loads and latch writes on the reload clock. Timer B decrements
+two clocks after a timer A underflow in cascade mode. A taken branch
+that stays on the same page polls for NMI before its last clock.
 
 The PHI2 timer tests cover startup with and without force load, reload
 timing, and the interrupt control register. A separate CIA1 probe uses
@@ -848,7 +949,8 @@ The KERNAL detects PAL at startup and programs CIA1 Timer A to update
 the BASIC jiffy clock. TI measures emulated time. For elapsed host time
 when benchmarking an unthrottled program, use a command such as
 `time ./ntv64 sieve.bas`. The CPU and timers pause together while the
-host waits for input at READY.
+host waits for input at READY. The monitor keeps running when a SYS
+program returns to READY with raster interrupts enabled.
 
 Run `./tests/timers.sh` after building the CLI. It tests the counters
 directly and runs a generated machine-code PRG that installs interrupt
@@ -856,7 +958,7 @@ handlers in RAM, checks timer readback, chains B to A and verifies that
 CIA2 can interrupt with ordinary IRQs disabled.
 
 CIA timing is approximate at instruction boundaries. External CNT pulses
-and CIA pipeline delays are not modeled. The time-of-day clock is
+and some internal pipeline delays are not modeled. The time-of-day clock is
 separate and still uses host time.
 
 ## PAL display timing
@@ -976,7 +1078,10 @@ reset. Rebuild the PRG with `python3 games/raster.py`.
 The monitor draws up to the beam position before a video register change,
 a VIC bank change, a color RAM write or a write to display RAM in the
 active bank. A collision register read also draws the preceding pixels
-before clearing its latch. PAL timing uses eight dots per clock, with
+before clearing its latch. The collision is readable one clock after
+the shifter produces the overlapping pixels. Acknowledge the separate
+interrupt flags by writing $04 for sprite collisions or $02 for
+sprite/background collisions to $D019. PAL timing uses eight dots per clock, with
 the X coordinate starting at 404, wrapping at 504 and reaching the
 40-column picture at 24. A register write affects the eight-dot group
 associated with its final CPU clock. The monitor presents complete
@@ -1105,8 +1210,8 @@ The monitor captures backgrounds, sprites and collisions as the beam advances.
 The command-line frontend samples collisions once per frame when raster
 interrupts are disabled. Raster reads
 use PAL timing (312 lines of 63 cycles). The monitor maps two sets of
-keys to the active-low joystick inputs on CIA1. CIA1 has a basic time-of-day clock. Cartridge banking,
-cycle-accurate CIA and raster timing, physical gamepads, tape and full 1541 hardware emulation
+keys to the active-low joystick inputs on CIA1. CIA1 has a basic time-of-day clock.
+Cycle-accurate CIA and raster timing, physical gamepads, tape and full 1541 hardware emulation
 remain unimplemented. See the D64 section for disk support. Other hardware polling can still stall. Keep source listings on the host. Reset and quit lose edits.
 
 ## Undocumented 6510 instructions

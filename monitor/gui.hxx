@@ -261,7 +261,7 @@ int main(int argc,char **argv) {
     bool analog=filter && !strcmp(filter,"1");
     bool smoke=argc==2 && !strcmp(argv[1],"--smoke");
     if (argc>3 || (argc>=2 && !smoke && argv[1][0]=='-')) {
-        fprintf(stderr,"Usage: monitor [program.bas | program.prg | disk.d64 [name] | --smoke]\n");
+        fprintf(stderr,"Usage: monitor [program.bas | program.prg | cartridge.crt | disk.d64 [name] | --smoke]\n");
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     vic::capture=true;

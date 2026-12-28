@@ -41,17 +41,20 @@ store(0xdd00, 7)
 store(0xdd02, 0x3f)
 # Empty IO1/IO2 must not echo expansion-register writes. GEOS probes
 # for an REU here before starting its RAM transfer routines.
+# Select the zero-filled second VIC bank for predictable floating reads.
+store(0xdd00, 6)
 for address in (0xde00, 0xdeff, 0xdf00, 0xdf02, 0xdfff):
     store(1, 0x30)
     store(address, 0x56)
     store(1, 0x35)
     store(address, 0x12)
-    read(address, 0xff, f'empty expansion port {address:04x}')
+    read(address, 0, f'empty expansion port {address:04x}')
     store(1, 0x33)
     read(address, chars[address & 4095], 'character ROM at expansion address')
     store(1, 0x30)
     read(address, 0x56, 'expansion write preserved underlying RAM')
 store(1, 0x37)
+store(0xdd00, 7)
 store(0xa000, 0x51)
 store(0xe000, 0x52)
 store(0xd020, 5)
@@ -117,6 +120,12 @@ with tempfile.TemporaryDirectory() as tmp:
             output.write(bytes([0]))
         overflow = subprocess.run([root / 'ntv64', path], capture_output=True, timeout=5)
         assert overflow.returncode == 1 and b'tokenized' in overflow.stderr
+    # A common single-line SYS stub links to its terminator. The loader
+    # must restore the next-line pointer and run the code at $080D.
+    path.write_bytes(bytes.fromhex('01 08 0a 08 01 00 9e 32 30 36 31 00 00 00 a9 2a 8d 00 c0 60'))
+    output = subprocess.check_output([root/'ntv64', path], input='print peek(49152)\n',
+                                     text=True, timeout=10)
+    assert any(line.strip() == '42' for line in output.splitlines()), output
     # A stack autostart must contain both return bytes and target its own image.
     stack = bytearray(2 + 0x1fa - 0x120)
     stack[:2] = b'\x20\x01'

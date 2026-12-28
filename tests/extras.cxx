@@ -813,6 +813,30 @@ int main(int argc,char **argv) {
     game=argv[1];
     vic::capture=true;
     reset();
+    if (game=="stercore_xd" || game=="death_weapon" || game=="dead_test") {
+        auto path="games/extras/"+game+".crt";
+        check(loadProgram(path.c_str()),"load cartridge");
+        audio.paceProgram=false;
+        if (game=="dead_test") {
+            advanceFrames(2150);
+            for (int row=2;row<=5;++row) {
+                auto result=memory+0x400+40*row+13;
+                check(result[0]==15 && result[1]==11,"Ultimax diagnostic OK");
+            }
+        } else {
+            advanceFrames(610);
+            press(SDLK_f,10);
+            advanceFrames(85);
+            auto x=[] { return memory[0xd000]+256*(memory[0xd010]&1); };
+            int start=x();
+            check(memory[0xd015]==255 && start==(game=="stercore_xd"?72:172),"game start");
+            press(SDLK_d,28);
+            advanceFrames(10);
+            check(x()==(game=="stercore_xd"?128:284),"move player right");
+        }
+        printf("%s cartridge passed\n",game.c_str());
+        return 0;
+    }
     const char *entry=game=="laserinvaders" ? "LASERINVADERS" :
                       (game=="TinyBubbles" || game=="hearts" || argc==3) ? "*" : nullptr;
     auto path=std::string(argc==3 ? argv[2] : "games/extras")+"/"+game+(entry ? ".d64" : ".prg");

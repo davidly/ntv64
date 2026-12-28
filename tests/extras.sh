@@ -52,3 +52,7 @@ for game in termwalker soilediron brokenaltars comchinko roguebot trenchangle; d
         echo "$game passed"
     fi
 done
+
+for game in stercore_xd death_weapon dead_test; do
+    if test -f "games/extras/$game.crt"; then "$tmp/extras" "$game"; fi
+done

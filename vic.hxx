@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include "mos6502.hxx"
+#include "cartridge.hxx"
 
 extern const uint8_t *characterROM;
 
@@ -42,7 +43,13 @@ struct LightPen {
 };
 inline LightPen pen;
 inline bool freshRaster=false;
-inline bool irqPending() { return memory[0xd019]&memory[0xd01a]&9; }
+// Each collision source generates a request only when its latch changes
+// from empty to nonempty. Reading the sprite bits does not acknowledge IRQ.
+inline void collision(unsigned address,unsigned sprites) {
+    if (!memory[address]) memory[0xd019]|=address==0xd01e ? 4 : 2;
+    memory[address]|=sprites;
+}
+inline bool irqPending() { return memory[0xd019]&memory[0xd01a]&15; }
 inline unsigned untilSample() {
     constexpr unsigned sample=251*lineCycles;
     return phase<sample ? sample-phase : frameCycles-phase+sample;
@@ -52,7 +59,7 @@ inline unsigned untilSample() {
 // D019 latch visible and leave older or independent requests alone.
 inline bool irqSampled(unsigned cycles) {
     if (!irqPending()) return false;
-    if (!freshRaster || (memory[0xd019]&memory[0xd01a]&8)) return true;
+    if (!freshRaster || (memory[0xd019]&memory[0xd01a]&14)) return true;
     unsigned pos=(phase+cycles)%frameCycles;
     return pos%lineCycles >= (pos<lineCycles ? 3u : 2u);
 }
@@ -207,6 +214,8 @@ inline unsigned busWait(unsigned elapsed,unsigned count,unsigned writes) {
 inline unsigned bank() { return (~memory[0xdd00] & memory[0xdd02] & 3)<<14; }
 inline std::array<uint8_t,65536> hiddenRAM{};
 inline const uint8_t *source(unsigned offset) {
+    if (cart::mode==cart::Ultimax && offset>=0x3000)
+        return cart::page(true)+(offset&8191);
     unsigned addr=bank()+offset;
     if ((addr&0x7000)==0x1000) return characterROM+(addr&4095);
     if ((addr>=0xa000 && addr<0xc000) || addr>=0xd000) return hiddenRAM.data()+addr;
@@ -466,7 +475,7 @@ inline void paint(unsigned line,int limit) {
     // Replay DMA in beam order. The CPU may already have fetched the
     // next line, but each byte enters the shifter on its own half-clock.
     auto reg=memory+0xd000;
-    uint8_t occupied[width]{};
+    uint8_t occupied[504]{};
     for (int i=0;i<8;++i) {
         int mask=1<<i;
         auto& sh=pipe.shift[i];
@@ -518,14 +527,16 @@ inline void paint(unsigned line,int limit) {
             }
             int index=sh.index;
             int x=t++-viewport;
-            if (!visible || !index || x<0 || x>=width) continue;
-            bool fg=out[x]&foreground;
-            auto& other=occupied[x];
-            if (other) reg[0x1e]|=other|mask;
-            else if (!fg || !(reg[0x1b]&mask))
-                dst[x]=(reg[index==2 ? 0x27+i : index==1 ? 0x25 : 0x26]&15)+1;
+            if (!index) continue;
+            auto& other=occupied[t-1];
+            bool covered=other!=0;
+            if (covered) collision(0xd01e,other|mask);
             other|=mask;
-            if (fg) reg[0x1f]|=mask;
+            if (!visible || x<0 || x>=width) continue;
+            bool fg=out[x]&foreground;
+            if (!covered && (!fg || !(reg[0x1b]&mask)))
+                dst[x]=(reg[index==2 ? 0x27+i : index==1 ? 0x25 : 0x26]&15)+1;
+            if (fg) collision(0xd01f,mask);
         }
     }
 }
@@ -569,6 +580,27 @@ inline void beforeAccess(unsigned elapsed,unsigned offset=0) {
     // of eight dots. A cycle-56 CSEL write precedes the X=344 edge.
     int beam=(int((phase+elapsed)%lineCycles)-1)*8;
     paint(line(elapsed),beam);
+}
+
+// The VIC drives the data bus in phase one, immediately before a CPU
+// read. On PAL, sprite pointers straddle the line boundary at clock 58.
+inline uint8_t floatingBus(unsigned cycles) {
+    unsigned pos=(phase+(cycles?cycles-1:0))%frameCycles;
+    unsigned dot=pos%lineCycles, row=pos/lineCycles;
+    if (dot>=10 && dot<15)
+        return *source(0x3f00 | ((255-5*row-(dot-10))&255));
+    if (dot>=15 && dot<55) {
+        beforeAccess(cycles,7);
+        if (pipe.display && pipe.fetched>int(dot-15)) return pipe.graphics[dot-15];
+        return *source(memory[0xd011]&64 ? 0x39ff : 0x3fff);
+    }
+    if (dot>=57 || dot<10) {
+        unsigned slot=(dot+6)%lineCycles;
+        unsigned i=slot/2;
+        if (!(slot&1)) return *source(screenBase()+1016+i);
+        if (dma.active&(1<<i)) return dma.lineData(i<3?row+1:row).bytes[i][1];
+    }
+    return *source(0x3fff);
 }
 
 // Offsets are relative to the first dot of the CPU store cycle.
@@ -616,7 +648,6 @@ inline void beforeWrite(unsigned elapsed,unsigned address,uint8_t value) {
             }
         }
     } else if (address==0xd01b || address==0xd01d) beforeAccess(elapsed,6);
-    else if (address==0xd010 || (address<0xd010 && !(address&1))) beforeAccess(elapsed,8);
     else beforeAccess(elapsed,address<=0xd010 || address==0xd015 || address==0xd017 ? 4 : 0);
 }
 
@@ -629,9 +660,9 @@ inline void advance(unsigned cycles) {
     std::array<uint8_t,320*200> occupied{};
     sprites([&](int x,int y,int i,bool fg,int){
         auto& other=occupied[y*320+x];
-        if (other) memory[0xd01e]|=other|(1<<i);
+        if (other) collision(0xd01e,other|(1<<i));
         other|=1<<i;
-        if (fg) memory[0xd01f]|=1<<i;
+        if (fg) collision(0xd01f,1<<i);
     });
 }
 }

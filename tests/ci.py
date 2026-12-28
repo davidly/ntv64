@@ -86,6 +86,7 @@ def check():
     test('timers')
     test('sid')
     test('sprites')
+    test('cartridge', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
     test('raster', 'mos6502.cxx', defines=('NTV64_NO_FIRMWARE',), sdl=True)
 
 
