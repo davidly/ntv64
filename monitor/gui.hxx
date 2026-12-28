@@ -74,6 +74,28 @@ static const char *exchangeDisk(const std::string& path) {
 }
 
 static SDL_Texture *frame;
+static bool redraw=true;
+
+// The VIC still completes every raster and collision check. Only skip
+// presentation when the image and all visible controls are unchanged.
+// Return 1 for a new presentation, 0 for a repeat and -1 on SDL failure.
+static int present(SDL_Renderer *r,SDL_Texture *t,bool analog) {
+    static decltype(pixels) previous;
+    bool changed=redraw || pixels!=previous;
+    if (!changed && (!tv::visible || deck::state()==deck::previous)) return 0;
+    if (changed) {
+        previous=pixels;
+        if (analog) palDisplay();
+        if (SDL_UpdateTexture(t,nullptr,pixels.data(),width*4)) return -1;
+    }
+    if (SDL_RenderClear(r) || SDL_RenderCopy(r,t,nullptr,tv::visible ? &tv::tube : nullptr) ||
+        (tv::visible && (SDL_RenderCopy(r,frame,nullptr,&deck::cabinet) || deck::draw(r))))
+        return -1;
+    SDL_RenderPresent(r);
+    redraw=false;
+    return 1;
+}
+
 static std::string driveTitle;
 static std::string windowTitle() {
     std::string title=vic::ntsc ? "Commodore 64 - NTSC" : "Commodore 64 - PAL";
@@ -82,6 +104,12 @@ static std::string windowTitle() {
 }
 
 static bool handle(const SDL_Event& e,SDL_Window *window) {
+    if (e.type==SDL_WINDOWEVENT || e.type==SDL_RENDER_TARGETS_RESET) redraw=true;
+    if (e.type==SDL_RENDER_DEVICE_RESET) {
+        redraw=true;
+        deck::previous={-2};
+        tv::refresh(frame);
+    }
     if (e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_DROPFILE)
         warp.boot=false;
     if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && e.key.keysym.sym==SDLK_PAGEDOWN) {
@@ -154,6 +182,7 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
             if (step) {
                 tv::level[i]=std::clamp(tv::level[i]+step,-5,5);
                 tv::refresh(frame);
+                redraw=true;
             }
         }
         return true;
@@ -246,6 +275,7 @@ static bool handle(const SDL_Event& e,SDL_Window *window) {
                 deck::cancel();
                 deck::sync();
                 tv::visible=!tv::visible;
+                redraw=true;
                 SDL_RenderSetLogicalSize(SDL_GetRenderer(window),tv::visible ? tv::W : width,
                                          tv::visible ? deck::fullHeight : height);
             }
@@ -324,7 +354,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"Display: %s\n",SDL_GetError()); return 1;
     }
 #ifdef TEST_KEYBOARD
-    return testKeyboard(w);
+    return testKeyboard(w,t);
 #endif
     SDL_StartTextInput();
     bool showedKeyboard=false;
@@ -354,13 +384,9 @@ int main(int argc,char **argv) {
         unsigned now=SDL_GetTicks();
         if (int(now-next)>=0) {
             raster((now/400)%2==0);
-            if (analog) palDisplay();
-            if (SDL_UpdateTexture(t,nullptr,pixels.data(),width*4) ||
-                SDL_RenderClear(r) || SDL_RenderCopy(r,t,nullptr,tv::visible ? &tv::tube : nullptr) ||
-                (tv::visible && (SDL_RenderCopy(r,frame,nullptr,&deck::cabinet) || deck::draw(r)))) {
+            if (present(r,t,analog)<0) {
                 fprintf(stderr,"%s\n",SDL_GetError()); return 1;
             }
-            SDL_RenderPresent(r);
 #ifdef TEST_SNAKE
             testSnake(w,now-start);
 #elif defined(TEST_T2048)

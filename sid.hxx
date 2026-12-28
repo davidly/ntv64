@@ -245,7 +245,32 @@ public:
         return output();
     }
 
+    // Only combined saw or noise waveforms feed back into oscillator state.
+    static bool feedback(int control) {
+        return ((control&128) && (control&0x70)) || ((control&32) && (control&0x50));
+    }
+
     void advance(unsigned cycles) {
+        bool independent=cycles>=2;
+        for (int i=0;i<3;++i) {
+            int c=reg[i*7+4];
+            if ((c&2) || feedback(c)) independent=false;
+        }
+        // Between register accesses and samples, unsynchronized voices
+        // can run separately. Keep every envelope and oscillator clock.
+        // Only the last two pulse comparisons survive the one-clock delay.
+        if (independent) {
+            for (int i=0;i<3;++i) {
+                auto& v=voice[i];
+                auto r=reg+7*i;
+                for (unsigned n=1;n<cycles;++n) v.step(r);
+                v.comparePulse(r);
+                v.pulse=v.nextPulse;
+                v.step(r);
+                v.comparePulse(r);
+            }
+            return;
+        }
         while (cycles--) {
             bool rise[3];
             for (int i=0;i<3;++i) rise[i]=voice[i].step(reg+i*7);
@@ -261,12 +286,10 @@ public:
                 auto r=reg+i*7;
                 auto& v=voice[i];
                 int control=r[4];
-                bool mixedNoise=(control&128) && (control&0x70);
-                bool mixedSaw=(control&32) && (control&0x50);
                 // The pulse comparator output reaches the waveform one clock later.
                 v.pulse=v.nextPulse;
                 v.comparePulse(r);
-                if (!mixedNoise && !mixedSaw) continue;
+                if (!feedback(control)) continue;
                 int bits=v.wave(r,voice[(i+2)%3].phase);
                 if ((control&32) && !(bits&0x800)) v.phase&=0x7fffff;
                 // Low waveform lines also discharge the connected noise taps.

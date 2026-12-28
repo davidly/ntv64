@@ -1251,7 +1251,45 @@ static void busReads() {
     }
 }
 
+// Split a line at every dot. A mid-cell write must see the same
+// sequencer state as if every pixel had been decoded separately.
+static void cellRendering() {
+    prepare();
+    memory[0xd021]=11;
+    vic::Pipeline initial;
+    initial.display=true;
+    initial.vertical=false;
+    initial.fetched=40;
+    for (int i=0;i<40;++i) {
+        initial.graphics[i]=uint8_t(i*37);
+        initial.cells[i]={uint8_t(i*43),uint8_t(i%16)};
+    }
+    for (int mode:{0,32}) for (int scroll=0;scroll<16;++scroll) {
+        memory[0xd011]=0x1b|mode;
+        memory[0xd016]=scroll;
+        for (int split=0;split<=vic::width;++split) {
+            initial.skipped=split%4;
+            auto fast=initial,slow=initial;
+            std::array<uint8_t,vic::width> row;
+            auto span=[&](int start,int end) {
+                fast.render(100,row.data(),start,end);
+                for (int x=start;x<end;++x)
+                    assert(row[x]==slow.pixel(100,x-vic::left));
+                assert(fast.bit==slow.bit && fast.current==slow.current);
+                assert(fast.bitmapBackground==slow.bitmapBackground);
+                assert(fast.closed==slow.closed && fast.vertical==slow.vertical);
+            };
+            span(0,split);
+            memory[0xd016]^=7;
+            span(split,vic::width);
+            memory[0xd016]^=7;
+        }
+    }
+    puts("VIC-II text and bitmap cells matched individual dots at every split");
+}
+
 int main() {
+    cellRendering();
     busReads();
     unstableOpcodes();
     timerInterrupts();

@@ -489,6 +489,37 @@ struct Pipeline {
         if (bit<8) ++bit;
         return closed ? border|(memory[0xd020]&15) : color;
     }
+    // A register write can split a cell at any dot. Keep partial cells
+    // and both border comparisons on the normal pixel path. Between
+    // those edges a complete high-resolution cell has just two colors.
+    void render(unsigned line,uint8_t *out,int x,int end) {
+        int h=memory[0xd016],v=memory[0xd011];
+        if (display && !(v&64) && !(h&16) && end-x>=8) {
+            int origin=left+(h&7);
+            int first=std::max({1,skipped,(x-origin+7)/8});
+            int last=std::min({fetched,(end-origin)/8,(left+311-origin)/8});
+            if (first<last) {
+                while (x<origin+8*first) {
+                    out[x]=pixel(line,x-left);
+                    ++x;
+                }
+                if (!closed && !vertical) {
+                    for (int i=first;i<last;++i) {
+                        auto c=cells[i-skipped];
+                        int fg=foreground|((v&32) ? c.code>>4 : c.ink);
+                        int bg=(v&32) ? c.code&15 : memory[0xd021]&15;
+                        for (int b=0;b<8;++b)
+                            out[x++]=(graphics[i]&(128>>b)) ? fg : bg;
+                    }
+                    // A later mode switch can observe the final cell's state.
+                    current=last-1;
+                    bitmapBackground=cells[current-skipped].code&15;
+                    bit=8;
+                }
+            }
+        }
+        for (;x<end;++x) out[x]=pixel(line,x-left);
+    }
 };
 inline Pipeline pipe;
 
@@ -505,7 +536,7 @@ inline void paint(unsigned line,int limit) {
     int end=std::clamp(limit-viewport,0,width);
     if (visible && end>column) {
         pipe.fetch(line,end);
-        for (int x=column;x<end;++x) out[x]=pipe.pixel(line,x-left);
+        pipe.render(line,out,column,end);
         std::fill(dst+column,dst+end,0);
         column=end;
     }

@@ -1,5 +1,5 @@
 // Drive the normal SDL handler, then scan the CIA through 6510 instructions.
-static int testKeyboard(SDL_Window *w) {
+static int testKeyboard(SDL_Window *w,SDL_Texture *screen) {
     auto key=[&](SDL_Keycode code,bool down=true) {
         SDL_Event e{};
         e.type=down ? SDL_KEYDOWN : SDL_KEYUP;
@@ -60,6 +60,23 @@ static int testKeyboard(SDL_Window *w) {
     pixels.fill(0xffffff);
     palDisplay();
     check(pixels.front()==0xffffff && pixels.back()==0xffffff,"PAL flat field");
+    auto draw=[&] { return present(SDL_GetRenderer(w),screen,false); };
+    check(draw()==1 && draw()==0,"reuse unchanged screen");
+    pixels.back()^=1;
+    check(draw()==1 && draw()==0,"last pixel update");
+    deck::hover=1;
+    check(draw()==1 && draw()==0,"keyboard-only update");
+    deck::hover=-1;
+    check(draw()==1,"keyboard hover cleared");
+    SDL_Event expose{};
+    expose.type=SDL_WINDOWEVENT;
+    expose.window.event=SDL_WINDOWEVENT_EXPOSED;
+    handle(expose,w);
+    check(draw()==1 && draw()==0,"window exposed");
+    key(SDLK_F10);
+    check(draw()==1 && draw()==0,"hide cabinet");
+    key(SDLK_F10);
+    check(draw()==1,"show cabinet");
     auto mouse=[&](int id,int dx=0,int dy=22,bool hold=false) {
         auto k=std::find_if(deck::caps.begin(),deck::caps.end(),[&](auto& c){ return c.id==id; });
         check(k!=deck::caps.end(),"missing key",id);

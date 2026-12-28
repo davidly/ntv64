@@ -238,13 +238,15 @@ struct Surface {
     }
 };
 static SDL_Texture *texture;
+static std::array<int,6> previous{-2};
+static std::array<int,6> state() {
+    return {hover,legend,pressed,latch,combo,locked};
+}
 static int draw(SDL_Renderer *r) {
-    static std::array<int,6> previous{-2};
-    std::array<int,6> state{hover,legend,pressed,latch,combo,locked};
-    if (state!=previous) {
+    if (state()!=previous) {
         Surface image;
         if (SDL_UpdateTexture(texture,nullptr,image.pixels.data(),tv::W*4)) return -1;
-        previous=state;
+        previous=state();
     }
     return SDL_RenderCopy(r,texture,nullptr,&dest);
 }

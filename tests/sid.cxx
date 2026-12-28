@@ -1,6 +1,7 @@
 #include "../sid.hxx"
 #include <cassert>
 #include <cstdio>
+#include <random>
 
 static void advance(Mos6581& sid,int n) {
     while (n--) sid.sample();
@@ -149,7 +150,29 @@ static void referenceTraces() {
     puts("SID matched 15 reSID traces, 4 phase curves, 10 waveform sweeps and 990 ADSR retriggers");
 }
 
+// A single clock always takes the full synchronization and feedback path.
+static void compareBatches() {
+    Mos6581 batched,single;
+    std::mt19937 random(123);
+    for (int i=0;i<200000;++i) {
+        int address=random()%25;
+        uint8_t value=uint8_t(random());
+        if (i%100<70 && address<21 && address%7==4)
+            value=uint8_t((16<<(random()%4))|(value&13));
+        batched.write(address,value);
+        single.write(address,value);
+        unsigned clocks=random()%48;
+        batched.advance(clocks);
+        for (unsigned j=0;j<clocks;++j) single.advance(1);
+        assert(batched.oscillator3()==single.oscillator3());
+        assert(batched.envelope3()==single.envelope3());
+        assert(batched.output()==single.output());
+    }
+    puts("SID batches matched single clocks across 200000 register writes");
+}
+
 int main() {
+    compareBatches();
     referenceTraces();
     // Gate rises one clock before the rate-0 comparison. A slower
     // decay setting on that clock makes attack miss the comparison.
