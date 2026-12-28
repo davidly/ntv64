@@ -200,6 +200,7 @@ pass 50000000 SID/resid-test/noisetest.prg
 pass 10000000 SID/noiselfsrinit/simple.prg
 pass 80000000 SID/noiselfsrinit/scan.prg
 pass 5500000 SID/busvalue/busvalue.prg
+pass 15000000 SID/exp_counter_reset/env_test_exr.prg
 pass 9000000 SID/env_test/env_test_adra_1.prg
 pass 9000000 SID/env_test/env_test_adra_2.prg
 pass 9000000 SID/env_test/env_test_ar_1.prg

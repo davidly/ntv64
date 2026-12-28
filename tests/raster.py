@@ -134,6 +134,29 @@ mode_frames = {
     (0x5b, 48): 0x5601936e40d0218f,
 }
 
+modern_frames = {
+    (0x7b, 21): 0x8519dd2c720308b3,
+    (0x7b, 25): 0xfe64420b1ded150f,
+    (0x7b, 31): 0xeda0e96235feab53,
+    (0x7b, 40): 0x68adce4307ce2b91,
+    (0x7b, 48): 0x67bf4dc3f24fbd75,
+    (0x1b, 21): 0x16770655c7749a79,
+    (0x1b, 25): 0x317dbeed96f345cd,
+    (0x1b, 31): 0xb7dca88f39099b15,
+    (0x1b, 40): 0x847e18876f1836c1,
+    (0x1b, 48): 0xcac7d8fab998ab55,
+    (0x3f, 21): 0x450b20349f73bdb5,
+    (0x3f, 25): 0x450b20349f73bdb5,
+    (0x3f, 31): 0x450b20349f73bdb5,
+    (0x3f, 40): 0x450b20349f73bdb5,
+    (0x3f, 48): 0x450b20349f73bdb5,
+    (0x5b, 21): 0x6aff2d1ea50a6185,
+    (0x5b, 25): 0x6886cec0f5ef7eb1,
+    (0x5b, 31): 0x3a5a02561f3d2175,
+    (0x5b, 40): 0xbf2fbd238d3c65d,
+    (0x5b, 48): 0x2e20d782586cf10d,
+}
+
 script('build-roms.py')
 with workspace() as tmp:
     games = tmp / 'games'
@@ -169,6 +192,40 @@ with workspace() as tmp:
             for clock, expected in zip(times, hashes):
                 name = f'pair{reg}_{clock}'
                 build(name, change=(reg, clock))
+                print(f'games/{name}.prg {expected:x}', file=manifest)
+    with (games / 'modern.txt').open('w') as manifest:
+        for (mode, clock), expected in modern_frames.items():
+            print(f'games/mode{mode}_{clock}.prg {expected:x}', file=manifest)
+    # x64sc 3.9, PAL 6569R3 and 8565. Each pair packs the first
+    # and second collision read, with sprite 0 moving from X=110 to 125.
+    reads = {
+        (30,30): [0x0300]*7 + [0x0303] + [0x0003]*8,
+        (30,31): [0x0300]*15 + [0x0303],
+        (31,30): [0x0302]*5 + [0x0303]*3 + [0x0103]*6 + [0x0003]*2,
+        (31,31): [0x0300]*7 + [0x0302]*6 + [0x0303]*3,
+    }
+    # The second read is sensitive to latch clear timing. Clearing
+    # as early as x64sc fails the independent spritevssprite diagnostic.
+    # Track the precise differences, including positions where both agree.
+    second = {
+        (30,30): [0]*11 + [3]*5,
+        (30,31): [0]*16,
+        (31,30): [0]*2 + [2]*6 + [3]*8,
+        (31,31): [0]*10 + [2]*6,
+    }
+    with (games / 'collision.txt').open('w') as manifest:
+        for (reg, clock), samples in reads.items():
+            for x, expected in enumerate(samples, 110):
+                name = f'hit{reg}_{clock}_{x}'
+                build(name, change=(reg, clock), sprite_x=x)
+                observed = second[reg, clock][x-110]
+                print(f'games/{name}.prg {expected:x} {observed}', file=manifest)
+    with (games / 'edges.txt').open('w') as manifest:
+        for start, expected in ((14, 0x34fdf214b85f323e), (17, 0x22471aed043f776f),
+                                (53, 0x71c36b07e9d91b93), (56, 0x85074ee610f9eade)):
+            for clock in range(start, start+3):
+                name = f'edge{clock}'
+                build(name, change=(0x16, clock))
                 print(f'games/{name}.prg {expected:x}', file=manifest)
     for name in ('raster', 'cartridge'):
         device(name, 'mos6502.cxx', sdl=True, cwd=tmp)

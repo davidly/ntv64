@@ -31,7 +31,7 @@ def run(disk, drive, commands):
     return p.stdout
 
 
-def read_track(track, raw=False):
+def read_track(track):
     """Run a custom GCR reader in drive RAM via the CBM DOS command channel."""
     # $0500. Enable byte-ready on SO, then step from the directory
     # at track 18. Select the density zone via PB5 and PB6.
@@ -42,13 +42,9 @@ def read_track(track, raw=False):
     payload += bytes.fromhex(
         f'ad 00 1c 18 69 {step:02x} 29 03 09 {4+32*zone:02x} 8d 00 1c '  # step motor
         'a0 00 88 d0 fd ca d0 eb '  # allow 1.28 ms before changing phase
-        '2c 00 1c 30 fb 2c 00 1c 10 fb a2 00 '              # wait for sync to end
+        '2c 00 1c 30 fb 2c 00 1c 10 fb b8 50 fe a2 00 '              # wait for sync to end
         'ad 01 1c 9d 00 06 e8 e0 05 f0 05 b8 50 fe d0 f0 '  # five bytes to $0600
-        'ad 00 06 c9 55 d0 dd 58 60')                       # skip sector headers
-    if raw:
-        # Raw sync drops at the first zero bit. Wait for the rest of that byte.
-        payload = payload.replace(bytes.fromhex('10 fb a2'), bytes.fromhex('10 fb b8 50 fe a2'))
-        payload = payload.replace(bytes.fromhex('d0 dd'), bytes.fromhex('d0 da'))
+        'ad 00 06 c9 55 d0 da 58 60')                       # skip sector headers
     lines = ['open15,8,15']
     for offset in range(0, len(payload), 20):
         chunk = payload[offset:offset+20]
@@ -107,7 +103,7 @@ def raw_tests(folder):
     listing = run(disk, 0, 'load "$",8\nlist\n')
     assert '"PROBE"' in listing and '663 BLOCKS FREE.' in listing, listing
     assert '12345' in run(disk, 0, 'load "probe",8\nrun\n').split()
-    result = run(disk, 1, read_track(35.5, raw=True))
+    result = run(disk, 1, read_track(35.5))
     raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
     assert raw == bytes.fromhex('55 e4 97 e9 d2'), result
     status = run(disk, 1, '10 print 5\nsave "a",8\nnew\n10 open15,8,15\n'
@@ -182,7 +178,7 @@ def loader_tests(folder):
         disk = folder / f'loader.{ext}'
         disk.write_bytes(data)
         for track, group in groups.items():
-            result = run(disk, 1, read_track(track, raw=ext=='g64'))
+            result = run(disk, 1, read_track(track))
             raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
             assert raw == bytes.fromhex(group), (track, ext, raw.hex(), result)
         assert disk.read_bytes() == data

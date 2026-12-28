@@ -219,8 +219,12 @@ Head settling is approximate. Rapid phase changes can miss steps. The
 monitor models disk removal and insertion with three 160 ms intervals
 on the write-protect sensor. The monitor still requires a stopped motor
 before exchanging disks.
-The drive tests upload a small reader through the DOS command channel
-and verify raw GCR bytes on the last track of each geometry.
+The drive tests upload the same reader through the DOS command channel
+for D64 and G64. It waits for SYNC to end and then waits for the first
+byte-ready pulse. Tests cover all four density zones and the last track
+of each D64 geometry. A separate test compares SYNC, byte-ready and
+the data latch on every drive clock while a G64 sync mark straddles
+the track index at eight different bit alignments.
 
 The drive accepts standard sector writes on 35-track images. When the write gate closes,
 ntv64 decodes the GCR data, checks its checksum and publishes that sector
@@ -617,6 +621,24 @@ OSC3 retention after waveform deselection. The analog filter, combined
 waveform levels and discharge times are approximate. Analog chip
 variation and volume-register sample playback are outside this model.
 
+The pulse comparator takes one clock to reach the output. A rising
+edge on accumulator bit 19 advances the noise register two clocks later.
+Combined triangle, saw and pulse selections $30, $50, $60 and $70
+use a shared 16 KiB lookup table generated on first use. The model
+uses clusters of high phase bits for triangle plus saw and weighted
+neighboring bits for pulse pairs. It was calibrated against the eight
+bits readable through OSC3. The lower four DAC bits are set to zero
+for these combinations.
+
+[SID tests](tests/sid.cxx) compare 15 register traces, all 4,096 phase
+positions for each combination, 10 frequency and pulse-width sweeps
+and 990 envelope retriggers with checksums from standalone reSID
+(libsidplayfp 2.16.0, 6581 mode). The sweeps check OSC3 on every clock
+and include sync and ring modulation. No external SID library is
+needed to run the tests. Filter tests check the response near the pulse
+fundamental and sweep all 16 resonance settings. They do not measure
+the analog response of a physical chip.
+
 ## Build and test
 
 Use a C++17 compiler, Python 3, pkg-config and SDL2 for both builds. On macOS use the Xcode command line tools and
@@ -750,16 +772,16 @@ run the following from the ntv64 root.
 ```sh
 git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
 git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test SID/envelope SID/osc3-wave0 SID/oscinit SID/osc_topbit SID/resid-test SID/noiselfsrinit SID/ringmod drive
+git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test SID/exp_counter_reset SID/envelope SID/osc3-wave0 SID/oscinit SID/osc_topbit SID/resid-test SID/noiselfsrinit SID/ringmod drive
 python3 tests/vice.py ../VICE-testprogs
 python3 tests/vice.py ../VICE-testprogs --drive-only
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 590 regression cases to pass. The optional `--survey` flag includes
+all 591 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-590 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+591 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
@@ -768,7 +790,7 @@ completion and verifies the screen text against a stored digest.
 | CIA | 127 | 0 |
 | CPU | 25 | 0 |
 | REU | 25 | 0 |
-| SID | 28 | 0 |
+| SID | 29 | 0 |
 | VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
 | Interrupts | 12 | 0 |
@@ -776,7 +798,7 @@ completion and verifies the screen text against a stored digest.
 | 1541 G64 scans, speed and track alignment | 10 | 0 |
 | 1541 D64 scans, defaults, disk ID, speed, skew, VIA and mechanics | 36 | 0 |
 | 1541 open bus, interrupts, self-test, IEC timing, format, write protection and sustained reads | 9 | 0 |
-| **Total** | **590** | **0** |
+| **Total** | **591** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
@@ -1152,6 +1174,19 @@ The Python raster tests compare 10 flexible line distance programs
 extended color, an invalid mode or another scroll position and restore
 the original mode one line later. The sprite crunch tests exercise
 all eight sprite slots before, on and after the critical cycle.
+
+The same 20 mode and scroll probes also run against 8565 captures.
+On this revision both edges of the bitmap and extended-color bits
+take effect four dots into the store. Twelve $D016 timing probes per
+revision compare the full 384-pixel width, including both side borders.
+
+The collision probes move two overlapping sprites across 16 X positions
+and read $D01E or $D01F twice, eight clocks apart, at two start times.
+On each revision all 64 first reads match x64sc 3.9. Sixteen second
+reads differ. Clearing the latch four dots earlier reproduces x64sc
+but fails the spritevssprite diagnostic, which also fails in x64sc
+on both revisions. The tests record both results and retain the
+end-of-read clear pending confirmation on physical hardware.
 
 The Python raster tests also generate 112 temporary programs that use
 INC or DEC on $D011. They vary the instruction timing and enable zero,

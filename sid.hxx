@@ -4,14 +4,82 @@
 #include <cstdint>
 
 // Digital SID model. Oscillators and envelopes advance in PAL chip cycles.
-// Waveform combinations and the analog filter are approximations.
+// The analog filter and chip-to-chip variation remain approximate.
 class Mos6581 {
 public:
     static constexpr int clockHz=985248, sampleHz=48000;
 private:
     uint8_t reg[25]={};
+    // 6581 combined waveforms. Calibrated from OSC3 phase sweeps of
+    // standalone reSID (libsidplayfp 2.16.0), pulse held high.
+    struct Combined {
+        uint8_t level[4][4096]{};
+        Combined() {
+            // Triangle+saw outputs respond to clusters of high phase bits.
+            struct Cluster { unsigned mask, output; };
+            static constexpr Cluster ts[]={
+                {0x07e,0x03}, {0x0bf,0x01}, {0x0fc,0x07}, {0x13f,0x01},
+                {0x1f8,0x0e}, {0x3f0,0x1c}, {0x3fe,0x3f}, {0x5ff,0x1f},
+                {0x7e0,0x38}, {0x7fa,0x3f}, {0x7fc,0x7f},
+            };
+            static constexpr Cluster tsp[]={
+                {0x3ff,0x3f}, {0x7ef,0x20}, {0x7f7,0x30}, {0x7fb,0x78},
+                {0x7fc,0x78}, {0x7fd,0x7e}, {0x7fe,0x7f},
+            };
+            // Each output bit has a threshold on the twelve input
+            // lines (+1 high, -1 low), eleven adjacent pair products
+            // and a bias. Rows go from low to high, triangle+pulse
+            // followed by saw+pulse. Precompute once for all voices.
+            static constexpr int weights[16][24]={
+                {9,11,5,17,5,11,11,9,9,9,11,1,-1,-1,5,5,-1,1,-1,1,1,-1,-1,-71},
+                {17,21,21,9,49,9,21,23,23,25,27,-1,5,1,1,13,17,5,7,5,3,-1,1,-167},
+                {25,35,47,57,29,95,29,57,61,59,61,5,9,-1,-3,3,33,37,11,11,5,5,-1,-349},
+                {31,39,45,53,63,31,103,41,79,75,71,7,-7,7,-3,-9,9,41,47,3,1,5,-3,-367},
+                {60,76,90,104,118,130,68,246,82,164,160,8,-6,0,0,0,-6,12,80,94,8,10,-2,-682},
+                {76,78,96,104,120,138,168,98,316,98,204,2,10,2,0,4,10,-6,-6,98,114,14,2,-716},
+                {63,83,85,101,121,133,157,189,115,357,131,3,5,11,9,-3,9,13,5,-5,111,131,-3,-647},
+                {71,75,93,99,113,131,163,189,223,121,541,-1,9,3,11,-1,11,5,3,11,23,145,3,-675},
+                {23,19,21,9,55,11,19,23,17,17,17,21,1,3,1,11,13,1,-3,3,5,1,1,-139},
+                {18,18,16,20,12,56,10,18,16,18,18,22,2,4,2,-2,10,12,2,4,4,2,2,-134},
+                {34,34,36,36,38,20,116,26,46,48,44,52,4,2,4,-2,6,24,26,0,2,0,4,-276},
+                {61,63,71,71,75,79,41,233,49,93,83,113,5,3,-1,3,-5,1,47,51,3,5,9,-513},
+                {77,79,79,89,95,99,107,59,307,65,119,157,1,7,1,1,7,-5,3,63,65,1,13,-633},
+                {67,67,75,75,83,87,95,101,55,287,53,159,1,1,1,-3,1,5,-1,3,61,63,11,-543},
+                {83,87,83,97,105,111,119,127,143,75,359,125,1,5,7,5,-1,-7,13,-3,13,89,127,-639},
+                {39,39,41,47,49,53,61,71,79,93,51,351,1,-1,3,3,1,1,-1,-3,7,7,61,-255},
+            };
+            for (unsigned x=0;x<4096;++x) {
+                for (auto c:ts) if ((x&c.mask)==c.mask) level[0][x]|=c.output;
+                for (auto c:tsp) if ((x&c.mask)==c.mask) level[3][x]|=c.output;
+                for (int row=0;row<16;++row) {
+                    unsigned bits=row<8 && x>=2048 ? x^2047 : x;
+                    auto w=weights[row];
+                    int sum=w[23];
+                    for (int i=0;i<12;++i) {
+                        sum+=(bits>>i&1) ? w[i] : -w[i];
+                        if (i<11) sum+=((bits^(bits>>1))>>i&1) ? -w[12+i] : w[12+i];
+                    }
+                    if (sum>=0) level[1+row/8][x]|=1<<(row%8);
+                }
+            }
+            // Measured transition points outside the fitted thresholds.
+            level[1][0x2fb]=0x40; level[1][0x3f1]=0x40; level[1][0x576]=0x00;
+            level[1][0x59e]=0x00; level[1][0x667]=0x00; level[1][0x6cd]=0x80;
+            level[1][0x71f]=0xe0; level[1][0x7b0]=0xe0; level[1][0x7c0]=0xc0;
+            level[1][0x7c4]=0xe0; level[1][0x83f]=0xc0; level[1][0x84f]=0xe0;
+            level[1][0x932]=0x80; level[1][0x998]=0x00; level[1][0xa0d]=0xa0;
+            level[1][0xc1c]=0x00;
+            level[2][0x57f]=0x57; level[2][0x7cd]=0x00; level[2][0x83f]=0x80;
+            level[2][0x85f]=0x80; level[2][0x86f]=0x80; level[2][0x877]=0x80;
+            level[2][0x9b8]=0x00; level[2][0xa74]=0x80; level[2][0xa9a]=0x00;
+            level[2][0xa9c]=0x00; level[2][0xaa9]=0x80; level[2][0xb07]=0x80;
+            level[2][0xc4b]=0x00; level[2][0xc5a]=0x00; level[2][0xd76]=0xc0;
+            level[2][0xe28]=0x00; level[2][0xfa0]=0xc0;
+        }
+    };
     struct Voice {
         uint32_t phase=0x555555, noise=0x7ffffe;
+        unsigned noiseDelay=0, pulse=4095, nextPulse=4095;
         unsigned timer=0, divider=0, divisor=1, pending=0;
         unsigned hold=0, held=0, resetNoise=0;
         static constexpr int taps[]={20,18,14,11,9,5,2,0};
@@ -72,25 +140,36 @@ private:
             uint32_t old=phase;
             phase=(phase+r[0]+(r[1]<<8))&0xffffff;
             uint32_t rising=phase&~old;
-            if (rising&0x080000)
+            // A rising accumulator bit 19 clocks the noise LFSR two cycles later.
+            if (rising&0x080000) noiseDelay=2;
+            else if (noiseDelay && !--noiseDelay)
                 noise=((noise<<1)|(((noise>>22)^(noise>>17))&1))&0x7fffff;
             return rising&0x800000;
+        }
+
+        void comparePulse(const uint8_t *r) {
+            unsigned width=r[2]+((r[3]&15)<<8);
+            nextPulse=(r[4]&8) || (phase>>12)>=width ? 4095 : 0;
         }
 
         int wave(const uint8_t *r,uint32_t source) const {
             int control=r[4], bits=4095;
             if (!(control&0xf0)) return hold ? held : 0;
-            if (control&16) {
-                // Saw bypasses triangle inversion. Ring uses the
-                // complemented MSB of the preceding oscillator.
-                bool invert=!(control&32) && ((phase^((control&4)?~source:0))&0x800000);
+            int mode=(control>>4)&7;
+            // Combinations of triangle, saw and pulse use the eight
+            // measured DAC bits. Pulse and noise still gate the result.
+            if (mode==3 || mode>=5) {
+                static const Combined combined;
+                unsigned x=phase>>12;
+                if (mode==5 && (control&4) && !(source&0x800000)) x^=2048;
+                bits=combined.level[mode==3 ? 0 : mode-4][x]<<4;
+            } else if (control&16) {
+                // Ring uses the complemented MSB of the preceding oscillator.
+                bool invert=(phase^((control&4)?~source:0))&0x800000;
                 bits&=((invert?~phase:phase)>>11)&4094;
             }
-            if (control&32) bits&=phase>>12;
-            if (control&64) {
-                unsigned width=r[2]+((r[3]&15)<<8);
-                if (!(control&8) && (phase>>12)<width) bits=0;
-            }
+            if (mode==2) bits=phase>>12;
+            if (control&64) bits&=pulse;
             if (control&128) {
                 int value=0;
                 for (int bit:taps) value=2*value+((noise>>bit)&1);
@@ -117,14 +196,23 @@ public:
                 // Even a gate shorter than one attack step unlocks zero.
                 if (value&1) v.frozen=false;
                 v.state=(value&1)?Voice::attack:Voice::release;
-                // A rising gate at a rate match can unfreeze zero.
-                if ((value&1) && !v.timer && !v.env) v.pending=4;
+                // A rising gate can turn a release rate match into
+                // attack even if the exponential divider skipped it.
+                if ((value&1) && !v.timer) v.pending=v.divisor==1 ? 4 : 5;
+                // One clock later a divided step already in flight
+                // takes the shorter attack pipeline instead.
+                if ((value&1) && v.timer==1 && v.pending==4) {
+                    v.pending=3;
+                    v.rising=true;
+                }
             }
             // Short TEST pulses reset phase but preserve the shift
             // register. A falling edge completes a shift with bit 22 high.
             if ((value^reg[address])&8) {
                 if (value&8) {
                     v.phase=0;
+                    v.noiseDelay=0;
+                    v.pulse=v.nextPulse=4095;
                     v.resetNoise=0x8000;
                 } else {
                     v.noise=((v.noise<<1)|((~v.noise>>17)&1))&0x7fffff;
@@ -132,6 +220,12 @@ public:
             }
         }
         reg[address]=value;
+        // Width writes and TEST release affect the very next clock,
+        // using the accumulator before its next increment.
+        if (address<21 && address%7>=2 && address%7<=4) {
+            int i=address/7;
+            voice[i].comparePulse(reg+7*i);
+        }
         if (address>=21 && address<=23) {
             float cutoff=((reg[21]&7)+8*reg[22])/2047.f;
             g=std::tan(3.14159265f*(30+12000*cutoff*cutoff)/sampleHz);
@@ -167,6 +261,9 @@ public:
                 int control=r[4];
                 bool mixedNoise=(control&128) && (control&0x70);
                 bool mixedSaw=(control&32) && (control&0x50);
+                // The pulse comparator output reaches the waveform one clock later.
+                v.pulse=v.nextPulse;
+                v.comparePulse(r);
                 if (!mixedNoise && !mixedSaw) continue;
                 int bits=v.wave(r,voice[(i+2)%3].phase);
                 if ((control&32) && !(bits&0x800)) v.phase&=0x7fffff;

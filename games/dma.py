@@ -2,7 +2,7 @@
 from pathlib import Path
 
 
-def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0, mode=0, clock=31):
+def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0, mode=0, clock=31, sprite_x=120):
     """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
     code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
 
@@ -50,7 +50,7 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
     if change:
         reg, clock = change
         for i in range(2):
-            store(2*i, 120+6*i)
+            store(2*i, sprite_x+6*i)
             store(2*i+1,60)
             store(0x27+i,2+5*i)
         store(0x25,5)
@@ -101,9 +101,18 @@ def build(name, shift=None, rmw=None, mask=0, animate=False, change=None, fld=0,
         store(0x11,0x3b)
     elif change:
         # Target line 61 after two bad lines and two sprite DMA slots.
+        collision = reg in (0x1e,0x1f)
+        if collision:
+            emit('ad 1e d0 ad 1f d0 a9 06 8d 19 d0')  # clear latches and IRQs
         store(0x15,3)
-        delay(11*63-18-86-7+clock-12)
-        store(reg,{0x16:0,0x27:1}.get(reg,3))
+        delay(11*63-18-86-7+clock-12-(14 if collision else 0))
+        if collision:
+            # Reuse the completed startup code for two reads eight
+            # clocks apart and the pending collision interrupt flags.
+            emit(f'ea ad {reg:02x} d0 8d 00 c1 ad {reg:02x} d0 8d 01 c1')
+            emit('ad 19 d0 29 06 8d 02 c1')
+        else:
+            store(reg,{0x16:0,0x27:1}.get(reg,3))
         emit('4c 00 c4')
         code.extend(bytes(1024-len(code)))
         delay(60)

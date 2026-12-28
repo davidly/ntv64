@@ -803,9 +803,9 @@ static void demo() {
 
     // FNV-1a over the 320x200 active palette indices, in raster order.
     // Reference captures: VICE 3.9 x64sc, PAL 6569R3, no filters.
-    auto activeHash=[](bool composite=false) {
+    auto activeHash=[](bool composite=false,int margin=0) {
         uint64_t hash=14695981039346656037ULL;
-        for (int y=51;y<251;++y) for (int x=0;x<320;++x) {
+        for (int y=51;y<251;++y) for (int x=-margin;x<320+margin;++x) {
             auto pos=dot(y,x);
             int bg=vic::picture()[pos],sprite=vic::completed()[pos];
             hash^=composite && sprite && !(bg&vic::border) ? sprite-1 : bg&15;
@@ -853,6 +853,47 @@ static void demo() {
     fclose(manifest);
     assert(checked==142);
     puts("D011 mode changes, FLD, INC/DEC and sprite DMA passed 142 PAL captures");
+
+    manifest=fopen("games/modern.txt","r");
+    assert(manifest);
+    checked=0;
+    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+        startProbe(path,true);
+        if (activeHash()!=expected) fprintf(stderr,"8565 mismatch in %s\n",path);
+        assert(activeHash()==expected);
+        ++checked;
+    }
+    fclose(manifest);
+    assert(checked==20);
+    puts("20 PAL 8565 mode and scroll captures passed");
+
+    unsigned differences=0;
+    for (bool edges:{false,true}) {
+        manifest=fopen(edges ? "games/edges.txt" : "games/collision.txt","r");
+        assert(manifest);
+        checked=0;
+        while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+            if (!edges) {
+                unsigned second;
+                assert(fscanf(manifest,"%u",&second)==1);
+                if (second!=(expected&255)) ++differences;
+                expected=(expected&0xff00)|second;
+            }
+            for (bool modern:{false,true}) {
+                startProbe(path,modern);
+                auto actual=edges ? activeHash(true,32) : (memory[0xc100]<<8)|memory[0xc101];
+                if (actual!=expected)
+                    fprintf(stderr,"Mismatch in %s on %d\n",path,modern ? 8565 : 6569);
+                assert(actual==expected);
+                if (!edges) assert(memory[0xc102]==6);
+                ++checked;
+            }
+        }
+        fclose(manifest);
+        assert(checked==(edges ? 24 : 128));
+    }
+    assert(differences==16);
+    puts("128 collision pairs passed (16 second reads per chip differ from x64sc), 24 borders passed");
 
     manifest=fopen("games/sprites.txt","r");
     assert(manifest);

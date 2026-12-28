@@ -31,7 +31,126 @@ static double energy(int mode,int cutoff,int resonance=0,int route=4,bool fundam
     return fundamental ? std::hypot(real,imag) : sum;
 }
 
+// FNV-1a of OSC3 or ENV3 reads from standalone reSID (libsidplayfp
+// 2.16.0, MOS6581, single-clock stepping). No audio files are needed.
+static void referenceTraces() {
+    struct Trace { unsigned control, expected; };
+    const Trace traces[]={
+        {0x10,0x92ce7428}, {0x14,0x4cfdf923}, {0x20,0x2a6fa969},
+        {0x22,0xde08542c}, {0x40,0xa543b535}, {0x41,0xae4e5523},
+        {0x80,0x95abb913}, {0x90,0x29919373}, {0xa0,0x08d05247},
+        {0x30,0x428db0ee}, {0x50,0x655cf229}, {0x60,0x0cbedb85},
+        {0x70,0x8d68c97a}, {0xc0,0x75a104c5}, {0xf0,0x75a104c5}
+    };
+    for (auto trace:traces) {
+        Mos6581 chip;
+        auto store=[&](int r,int v) { chip.advance(6); chip.write(r,v); };
+        store(11,8);
+        store(18,8);
+        store(8,201);
+        store(14,220);
+        store(15,254);
+        store(16,211);
+        store(17,6);
+        store(19,0);
+        store(20,144);
+        chip.advance(41121); // settle TEST and release before starting both oscillators
+        store(11,32);
+        store(18,trace.control);
+        uint32_t hash=2166136261u;
+        for (int i=0;i<192;++i) {
+            bool envelope=trace.control==0x41;
+            if (envelope && (i==64 || i==128)) store(18,i==64 ? 64 : 65);
+            chip.advance(i ? 8 : 4);
+            int value=envelope ? chip.envelope3() : chip.oscillator3();
+            hash=(hash^value)*16777619u;
+        }
+        assert(hash==trace.expected);
+    }
+
+    // Reach each phase in saw mode before combining the waves.
+    // This isolates the transfer curve from saw MSB feedback.
+    const Trace curves[]={
+        {0x30,0x46ca5671}, {0x50,0x256cb2c9},
+        {0x60,0xf09a7bac}, {0x70,0x1095e781}
+    };
+    for (auto curve:curves) {
+        Mos6581 chip;
+        uint32_t hash=2166136261u;
+        for (int x=0;x<4096;++x) {
+            chip.write(18,8);
+            chip.advance(1);
+            chip.write(18,32);
+            chip.write(14,uint8_t(x<<4));
+            chip.write(15,uint8_t(x>>4));
+            chip.advance(256);
+            chip.write(14,0);
+            chip.write(15,0);
+            chip.write(18,curve.control);
+            chip.advance(1);
+            hash=(hash^chip.oscillator3())*16777619u;
+        }
+        assert(hash==curve.expected);
+    }
+
+    // Read every cycle, including the first clock after pulse width
+    // changes. Exercise ring modulation and hard sync independently.
+    const Trace sweeps[]={
+        {0x30,0xc710e67e}, {0x50,0xdd853048}, {0x60,0xb302175d},
+        {0x70,0x18a6ead5}, {0x54,0xf141b0ee}, {0x32,0x5f1ffce3},
+        {0x52,0x34446c9b}, {0x62,0xa45a2604}, {0x72,0x57c8d1f7},
+        {0x40,0xa5c7855d}
+    };
+    for (auto trace:sweeps) {
+        Mos6581 chip;
+        chip.write(11,8);
+        chip.write(18,8);
+        chip.write(8,0x67);
+        chip.write(7,0x43);
+        chip.advance(64);
+        chip.write(11,32);
+        chip.write(18,trace.control);
+        uint32_t hash=2166136261u;
+        for (unsigned j=0;j<256;++j) {
+            for (unsigned i=0;i<256;++i) {
+                switch (i) {
+                    case 0:chip.write(14,uint8_t(j*73+17)); break;
+                    case 6:chip.write(15,uint8_t(j*29+51)); break;
+                    case 12:chip.write(16,uint8_t(j*101)); break;
+                    case 18:chip.write(17,uint8_t(j*7)); break;
+                }
+                chip.advance(1);
+                hash=(hash^chip.oscillator3())*16777619u;
+            }
+        }
+        assert(hash==trace.expected);
+    }
+
+    // Retrigger during divided release at every phase of rate zero.
+    Mos6581 settled;
+    settled.advance(45004);
+    uint32_t hash=2166136261u;
+    for (int level=10;level<=110;level+=10) {
+        auto attack=settled;
+        attack.write(18,1);
+        attack.advance(9*level);
+        attack.write(18,0);
+        for (int delay=54;delay<144;++delay) {
+            auto chip=attack;
+            chip.advance(delay);
+            chip.write(18,1);
+            for (int i=0;i<80;++i) {
+                chip.advance(1);
+                hash=(hash^chip.envelope3())*16777619u;
+            }
+        }
+    }
+    assert(hash==0x76895158);
+    puts("SID matched 15 reSID traces, 4 phase curves, 10 waveform sweeps and 990 ADSR retriggers");
+}
+
 int main() {
+    referenceTraces();
     // Gate rises one clock before the rate-0 comparison. A slower
     // decay setting on that clock makes attack miss the comparison.
     for (unsigned decay:{0u,1u}) {
@@ -171,6 +290,13 @@ int main() {
         double hz=30+12000*std::pow(8.*cutoff/2047,2);
         double ratio=energy(64,cutoff,0,4,true)/energy(16,cutoff,0,4,true);
         assert(std::abs(ratio*std::pow(hz*2048/Mos6581::clockHz,2)-1)<0.03);
+    }
+    // Band-pass gain near cutoff should rise with resonance.
+    double prior=0;
+    for (int resonance=0;resonance<16;++resonance) {
+        double gain=energy(32,50,resonance,4,true);
+        assert(std::isfinite(gain) && gain>prior);
+        prior=gain;
     }
     puts("SID passed: ADSR, sync, ring modulation and filter routing");
 }

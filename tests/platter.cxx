@@ -41,9 +41,49 @@ static void rawTiming() {
     assert(processor.fOverflow && byte==0x55);
 }
 
+// Compare every clock of a D64 sync mark against the raw bit reader.
+// Rotate the G64 stream so the index cuts the mark at each bit offset.
+static void compareSync() {
+    using namespace drive;
+    for (unsigned zone=0;zone<4;++zone) {
+        unsigned period=32-2*zone;
+        halftrack=spinning=36;
+        write(0x1c00,4|(zone<<5));
+        auto& track=tracks[18];
+        track={0x55,255,255,255,255,255,0x52,0x55};
+        auto& raw=rawTracks[34];
+        raw.speeds.clear();
+        raw.zone=zone;
+        raw.data.resize(track.size());
+        std::vector<unsigned> expected;
+        for (unsigned offset=0;offset<=8;++offset) {
+            rawDisk=offset<8;
+            position=phase=bitPhase=bitCount=ones=byte=shift=0;
+            sync=false;
+            if (rawDisk) {
+                unsigned cut=24+offset;
+                position=64-cut;
+                for (unsigned i=0;i<64;++i) {
+                    unsigned src=(i+cut)%64;
+                    raw.data[i/8]=uint8_t((raw.data[i/8]<<1)|((track[src/8]>>(7-src%8))&1));
+                }
+            } else position=track.size()-1;
+            for (unsigned clock=0;clock<8*period;++clock) {
+                processor.fOverflow=false;
+                advance(1);
+                unsigned pins=(sync<<9)|(processor.fOverflow<<8)|byte;
+                if (!offset) expected.push_back(pins);
+                else assert(pins==expected[clock]);
+            }
+        }
+    }
+    puts("1541 D64 and rotated G64 sync and byte-ready timing passed");
+}
+
 int main() {
     using namespace drive;
     rawTiming();
+    compareSync();
     // Alternate two independent save overlays and reopen each from
     // disk before checking the previous generation, including the last.
     const char *paths[]={"swapA.d64","swapB.d64"};
@@ -80,8 +120,13 @@ int main() {
             halftrack=t*2;
             position=phase=0;
             write(0x1c00,4|(zone<<5));
-            advance(5*period-1);
+            advance(4*period+3);
             assert(position==4 && sync);
+            processor.fOverflow=false;
+            advance(1);
+            assert(!sync && position==4 && !processor.fOverflow);
+            advance(period-5);
+            assert(!processor.fOverflow && position==4);
             advance(1);
             assert(!sync && position==5 && byte==0x52);
             // Exercise the last sector, adjacent to the track wrap.

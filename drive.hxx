@@ -563,8 +563,7 @@ inline void advance(unsigned n) {
     // Density select sets 32, 30, 28 or 26 drive clocks per byte.
     unsigned period=scratch?32:32-2*((port>>5)&3);
     phase+=n;
-    if (phase<period) return;
-    do {
+    while (phase>=period) {
         phase-=period;
         auto& track=scratch ? outer[halftrack/2-36] : tracks[halftrack/2];
         if (scratch && track.empty() && writing()) track.resize(6250,0x55);
@@ -590,7 +589,14 @@ inline void advance(unsigned n) {
             }
         }
         byteReady();
-    } while (phase>=period);
+    }
+    // Standard D64 sync runs follow a $55 gap. Its trailing one
+    // counts toward the ten ones needed for SYNC. The first zero
+    // of the marker releases SYNC before the byte-ready pulse.
+    if (byte==255 && !scratch && !writing() && phase*8>=period) {
+        auto& track=tracks[halftrack/2];
+        if (!track.empty()) sync=track[(position+1)%track.size()]==255;
+    }
 }
 // Carry fractional clocks and instruction overshoot between IEC accesses.
 inline void catchUp(int64_t lag=0) {
