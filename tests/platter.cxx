@@ -11,6 +11,100 @@ static D64 mountDisk(const char *path="platter.d64") {
     return disk;
 }
 
+// x64sc 3.9: a transition-free track settles to $88. Following
+// sync and $55, $49 and $45 survive but $42 gains a divider pulse.
+static void weakTiming() {
+    using namespace drive;
+    rawDisk=true;
+    for (unsigned zone=0;zone<4;++zone) {
+        unsigned clocks=32-zone*2;
+        auto& t=rawTracks[34];
+        t.data.assign(16,0);
+        t.speeds.assign(4,uint8_t(0x55*zone));
+        auto start=[&]() {
+            powerOn(nullptr);
+            write(0x1c00,4|(zone<<5));
+            write(0x1c0c,0xee);
+        };
+        start();
+        advance(clocks*16);
+        assert(byte==0x88 && !sync && processor.fOverflow);
+        // Invalid GCR, a long weak field, then a second sync mark.
+        t.data={255,255,0x55,0x49,0x45,0x42,0,0,0,0,255,255,0x52,0x55,0x55,0x55};
+        auto original=t.data;
+        auto capture=[&](bool single) {
+            start();
+            std::vector<unsigned> weak;
+            for (unsigned turn=0;turn<16;++turn) {
+                unsigned sample=0;
+                for (unsigned i=0;i<t.data.size();++i) {
+                    processor.fOverflow=false;
+                    if (single) for (unsigned j=0;j<clocks;++j) advance(1);
+                    else advance(clocks);
+                    if (i==1 || i==11) {
+                        assert(sync && !processor.fOverflow);
+                    } else if (i>=6 && i<=9) {
+                        sample=(sample<<8)|byte;
+                    } else if (i!=0 && i!=10) {
+                        assert(!sync && processor.fOverflow);
+                        assert(byte==(i==5 ? 0x46 : t.data[i]));
+                    }
+                }
+                weak.push_back(sample);
+            }
+            return weak;
+        };
+        auto samples=capture(false);
+        assert(samples==capture(true) && original==t.data);
+        assert(std::any_of(samples.begin(),samples.end(),[&](unsigned v){return v!=samples[0];}));
+    }
+    rawTracks[34]={};
+    powerOn(nullptr);
+    puts("1541 weak gaps, nonstandard GCR and sync recovery passed");
+}
+
+// Cross the track index in a run of ones. Nine must not reset the
+// byte counter. Ten or more must align the following $52 at any offset.
+static void shortSync() {
+    using namespace drive;
+    rawDisk=true;
+    for (unsigned length:{9u,10u,11u,17u}) for (unsigned offset=0;offset<8;++offset) {
+        powerOn(nullptr);
+        auto& t=rawTracks[34];
+        t.data.assign(8,0x55);
+        t.speeds.assign(2,0);
+        write(0x1c00,4);
+        write(0x1c0c,0xee);
+        unsigned start=56+offset;
+        auto bit=[&](unsigned i,unsigned b) {
+            unsigned mask=128>>(i%8);
+            auto& c=t.data[(i/8)%8];
+            c=uint8_t((c&~mask)|(b ? mask : 0));
+        };
+        bit(start-1,0);
+        for (unsigned i=0;i<length;++i) bit(start+i,1);
+        for (unsigned i=0;i<8;++i) bit(start+length+i,0x52&(128>>i));
+        position=48;
+        advance(4*(start-position));
+        for (unsigned i=1;i<=length;++i) {
+            advance(4);
+            assert(sync==(i>=10));
+        }
+        if (length==9) {
+            assert(bitCount==(offset+length)%8);
+            continue;
+        }
+        processor.fOverflow=false;
+        advance(31);
+        assert(!sync && !processor.fOverflow);
+        advance(1);
+        assert(processor.fOverflow && byte==0x52);
+    }
+    rawTracks[34]={};
+    powerOn(nullptr);
+    puts("1541 sync threshold and index wrap passed");
+}
+
 static void rawTiming() {
     using namespace drive;
     // Four consecutive bytes select four speeds. Check the SO pin
@@ -18,7 +112,7 @@ static void rawTiming() {
     rawDisk=true;
     spinning=halftrack=36;
     auto& track=rawTracks[34];
-    track.data={0x55,0x23,0x7e,0x42};
+    track.data={0x55,0x23,0x7e,0x4a};
     track.speeds={0xe4};
     write(0x1c00,4);
     write(0x1c0c,0xee);
@@ -89,7 +183,7 @@ static void uniformTiming() {
         auto& t=rawTracks[34];
         t.speeds.clear();
         t.data.assign(size+delta,0x55);
-        t.data.back()=0x42;
+        t.data.back()=0x4a;
         write(0x1c00,4);
         write(0x1c0c,0xee);
         for (int turn=0;turn<3;++turn) {
@@ -97,7 +191,7 @@ static void uniformTiming() {
             assert(position==8*t.data.size()-1 && byte==0x55);
             processor.fOverflow=false;
             advance(1);
-            assert(!position && !bitPhase && processor.fOverflow && byte==0x42);
+            assert(!position && !bitPhase && processor.fOverflow && byte==0x4a);
         }
     }
     // Step between two uniform tracks at a fractional bit position.
@@ -154,6 +248,8 @@ static void settleTiming() {
 
 int main() {
     using namespace drive;
+    weakTiming();
+    shortSync();
     rawTiming();
     compareSync();
     uniformTiming();

@@ -186,6 +186,46 @@ inline void resetOuter(bool enabled) {
 }
 inline unsigned spinning=36;
 inline unsigned bitPhase,ones,bitCount;
+
+// Approximate the 1541 data separator in bit cells. A recorded one
+// resets the divider. Without transitions it wraps every four cells.
+// Once locked, a long quiet interval also admits spurious transitions.
+struct Separator {
+    unsigned phase=3, zeros=0;
+    int noise=0;
+    bool locked=false;
+    uint32_t seed=0x1541;
+    unsigned randomDelay(unsigned range) {
+        // Repeatable across runs, but never reseed at the track index.
+        seed=1664525u*seed+1013904223u;
+        return (seed>>16)%range;
+    }
+    unsigned sample(unsigned bit,unsigned period) {
+        if (bit) {
+            locked=true;
+            phase=zeros=0;
+            return 1;
+        }
+        phase=(phase+1)&3;
+        // Allow the first cell group after reset to acquire the signal.
+        if (!locked) {
+            if (zeros<4) { ++zeros; return 0; }
+            return phase==0;
+        }
+        if (++zeros>=4) {
+            // Quarter microseconds. First noise after about 18-20 us,
+            // then irregular pulses until a recorded transition returns.
+            if (zeros==4) noise=72+randomDelay(8)-3*period;
+            noise-=int(period);
+            if (noise<=int(period/2)) {
+                phase=0;
+                noise+=9+int(randomDelay(92));
+            }
+        }
+        return phase==0;
+    }
+};
+inline Separator separator;
 inline uint8_t shift;
 inline unsigned lastTrack=35;
 inline unsigned halftrack,position,phase;
@@ -502,6 +542,7 @@ inline bool insertG64(std::istream& file) {
     medium=nullptr;
     writeHead=0;
     output.clear();
+    separator={};
     position=phase=bitPhase=ones=bitCount=shift=byte=0;
     sync=false;
     return true;
@@ -514,6 +555,7 @@ inline void warmReset() {
     output.clear();
     writeHead=writeStart=0;
     serial={}; mechanism={};
+    separator={};
     bitPhase=ones=bitCount=shift=0;
     host=byte=0;
     sync=awaitClock=false;
@@ -578,6 +620,8 @@ inline void readRaw(unsigned clocks) {
         elapsed-=period;
         if (blank || settle) { ++position; continue; }
         unsigned bit=(t.data[i]>>(7-position%8))&1;
+        unsigned cell=t.speeds.empty() ? 16-((mechanism.r[0]>>5)&3) : period;
+        bit=separator.sample(bit,cell);
         ++position;
         ones=bit?std::min(10u,ones+1):0;
         sync=ones==10;

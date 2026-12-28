@@ -106,6 +106,16 @@ def raw_tests(folder):
     result = run(disk, 1, read_track(35.5))
     raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
     assert raw == bytes.fromhex('55 e4 97 e9 d2'), result
+    # The drive-side reader sees the separator pulse in $42, even
+    # though the image contains the original four-zero run unchanged.
+    irregular = bytearray(image)
+    offset = int.from_bytes(image[12+4*69:16+4*69], 'little') + 4
+    irregular[offset:offset+5] = bytes.fromhex('55 49 45 42 55')
+    unusual = folder / 'irregular.g64'
+    unusual.write_bytes(irregular)
+    result = run(unusual, 1, read_track(35.5))
+    raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
+    assert raw == bytes.fromhex('55 49 45 46 55') and unusual.read_bytes() == irregular, result
     status = run(disk, 1, '10 print 5\nsave "a",8\nnew\n10 open15,8,15\n'
                  '20 input#15,e,e$,t,s:print e;e$\n30 close15\nrun\n')
     assert '26 WRITE PROTECT ON' in status and disk.read_bytes() == image, status

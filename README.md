@@ -228,10 +228,50 @@ G64 images are read-only. The drive follows the recorded bits through
 the end of each track and back to its start, detects sync, and assembles bytes
 at arbitrary bit offsets. It accepts half-tracks and speed maps. A track
 with a single speed code takes 200,000 drive clocks per revolution (300 rpm).
-Explicit speed maps set the bit timing for each group of four bytes. The
-tests include a shifted directory and program, a custom track at 35.5
+Explicit speed maps set the bit timing for each group of four bytes.
+The G64 reader models divider pulses and noise in long runs of zero bits.
+Repeated reads of a weak field can differ. Reset starts the same sequence
+again for reproducible testing. This is a bit-level approximation. It does
+not capture analog flux timing or guarantee compatibility with protected disks.
+The tests include a shifted directory and program, a custom track at 35.5
 and serial startup of seven games on temporary G64 images. The optional
 VICE suite checks 35-, 40- and 42-track scanning, speed and alignment.
+
+### Optional 1541 fastloader tests
+
+With the C64 and drive ROMs installed, run either test from the repository root.
+
+```sh
+python3 tests/fastload.py krill /path/to/lest-c64/krill
+python3 tests/fastload.py bitfire /path/to/bitfire
+```
+
+The runner builds temporary D64 and bit-rotated G64 disks. Each PAL and NTSC
+run installs the loader once, disables the KERNAL and requests A, B, C, then A
+again. Before each request it fills RAM with the complement of the expected
+bytes. It checks that drive code runs in RAM and compares every transferred
+byte. Add `--programs a.prg b.prg c.prg` to substitute three local programs
+for the generated data. Each must load entirely within $0800–$CFFF. The
+runner tests transfers only and does not launch those programs.
+
+The binaries are external. The runner checks their hashes because it calls
+specific machine-code entry points.
+
+* **Loader by Krill** (Gunnar Ruthenberg), version 194. Use
+  [LEST's krill directory](https://github.com/needlestack/lest-c64/tree/fb2e20a34239f032dcb05dc9b15f55a693cbf0f1/krill)
+  with the installer at $09C0 and the resident at $0400.
+* **Bitfire** (Tobias Bindhammer). Use a disposable copy of
+  [this revision](https://github.com/bboxy/bitfire/tree/e22bbdea0d22d57c6a27589f532a6b4c56d5aea6).
+  Set `CONFIG_LOADER_ONLY` to 1 in `config.inc`. For this test build,
+  replace the contents of `music.inc` in the disposable copy with the
+  two definitions below. The test never calls the playback hook.
+  Build with GNU Make, ACME and a C compiler using `make -C loader`
+  and `make -C d64write`. The test calls $1000 and $F022.
+
+```asm
+link_frame_count=768
+link_music_play_side1=770
+```
 
 ### Drive timing and limitations
 
