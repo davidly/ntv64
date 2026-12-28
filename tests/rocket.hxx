@@ -1,8 +1,9 @@
 // Observe the unmodified Rocket Lander PRG. Only SDL key events drive play.
 static void testRocket(SDL_Window *w,unsigned ms) {
-    enum Stage { title, solo, launch, drift, thrust, landing, restart };
+    enum Stage { title, solo, launch, priority, drift, thrust, landing, restart };
     static Stage stage=title;
     static unsigned since=0;
+    static unsigned long long launchFrame=0;
     static bool separated=false;
     auto check=[&](bool ok,const char *operation){
         if (ok) return;
@@ -44,7 +45,14 @@ static void testRocket(SDL_Window *w,unsigned ms) {
         if (v[0]!=29 || v[2]!=29 || onScreen("BOTH PLAYERS")) return;
         key(SDLK_w,false);
         key(SDLK_UP,false);
-        check(shipVisible(0),"initial sprite priority");
+        // Live registers can change while the completed image still
+        // shows the title. Allow one full raster after launch.
+        launchFrame=vic::frames;
+        stage=priority;
+        break;
+    case priority:
+        if (vic::frames<launchFrame+2) return;
+        check(v[0]==29 && v[2]==29 && shipVisible(0),"initial sprite priority");
         puts("Two-player launch passed");
         stage=drift;
         break;
