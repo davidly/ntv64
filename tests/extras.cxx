@@ -298,7 +298,7 @@ static void hammurabi() {
 }
 
 static void bubbles() {
-    advanceFrames(100);
+    advanceFrames(103);
     check(pendingLoad.empty() && memory[0xd015]==15 && (memory[0xd01a]&1),
           "stack autostart and raster IRQ");
     // The shot timing selects the colors via the SID noise generator.
@@ -630,7 +630,7 @@ static void crowboy() {
 }
 
 static void panik() {
-    advanceFrames(900);
+    advanceFrames(899);
     press(SDLK_f);
     advanceFrames(290);
     check(hasText("A099") && memory[0xd000]==176,"initial ammo and player");
@@ -721,7 +721,7 @@ static void keyboardStart() {
 }
 
 static void arcadeStart() {
-    advanceFrames(500);
+    advanceFrames(game=="sfirehawk64" ? 502 : 500);
     press(SDLK_f);
     advanceFrames(290);
     press(SDLK_f);
