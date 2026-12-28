@@ -1,0 +1,63 @@
+"""Exercise pinned games and any locally supplied PRGs, disks and cartridges."""
+import os
+import shutil
+
+from support import build, root, run, script, workspace
+
+games = root / 'games/extras'
+standard = """
+mm pong wolf rays-pills hangman-xl-packed defuse64 ghosthour dreadcastle-1.2
+cryptmorrow-1.0.1 parking laserinvaders hammurabi TinyBubbles hearts c64maze
+c64circuits tenlander balloonflight ronino panik_boom snek64 crowboy nature rex
+"""
+optional = """
+cubism-logo cubism-sine caruso-sine caruso-many caruso-split ballnchain beltrunner
+corescape goftancient metalmayhem minotrace overload plekthora portalbuster shalldom
+bcjoywadx lightcycle kosmodrom bricks konia pogobot1.2 sfirehawk64
+"""
+
+
+def disk(exe, name, drive=False):
+    source = games / (name + '.d64')
+    with workspace() as tmp:
+        copy = tmp / source.name
+        shutil.copyfile(source, copy)
+        play(exe, name, tmp, drive=drive)
+        if name == 'mineshaftgap':
+            play(exe, name, tmp, drive=True, restore=True)
+        if source.read_bytes() != copy.read_bytes():
+            raise RuntimeError(f'{name} modified the original disk image')
+
+
+def play(exe, name, *args, drive=False, restore=False):
+    print('Running', name + (' with 1541' if drive else ''), flush=True)
+    run(exe, name, *args, NTV64_MUTE='1', NTV64_1541=str(int(drive)),
+        SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
+        **({'NTV64_TEST_RESTORE': '1'} if restore else {}))
+
+
+def main():
+    os.environ.pop('NTV64_TEST_RESTORE', None)
+    script('build-roms.py')
+    script('games/get-extras.py')
+    with workspace() as tmp:
+        exe = build(tmp, 'extras', 'tests/extras.cxx', 'mos6502.cxx',
+                    defines=('MONITOR',), sdl=True)
+        for name in standard.split():
+            play(exe, name)
+        for name in ('blackjack', 'briscola', 'unigames', 'motron', 'gladsheim', 'raid'):
+            disk(exe, name)
+        for name in optional.split():
+            if (games / (name + '.prg')).is_file():
+                play(exe, name)
+        for name in ('raid', 'mineshaftgap', 'termwalker', 'soilediron', 'brokenaltars',
+                     'comchinko', 'roguebot', 'trenchangle'):
+            if (games / (name + '.d64')).is_file():
+                disk(exe, name, drive=True)
+        for name in ('stercore_xd', 'death_weapon', 'dead_test'):
+            if (games / (name + '.crt')).is_file():
+                play(exe, name)
+
+
+if __name__ == '__main__':
+    main()

@@ -12,12 +12,13 @@ of the emulator at 4bb76c8 with the updated tests passed on both systems below.
 All four ROMs matched `roms/SHA256`.
 
 * Windows x64, VS 2022 17.14, Python 3.12 and SDL 2.32.10. Follow README.md
-  for setup-sdl.ps1 and SDL2_DIR. From the x64 developer prompt run
-  `python tests\regress_windows.py` for the full local suite, including
-  `m.bat`, `smoke.bat` and the firmware-free tests.
+  for setup-sdl.ps1 and SDL2_DIR. Use the x64 developer prompt.
 * Ubuntu 22.04 under WSL2, GCC 11.4, Python 3.10 and SDL 2.0.20.
-  Run `python3 tests/ci.py` and `./tests/regress.sh`. On either platform,
-  the CI script alone works without firmware.
+
+Run `python tests/regress.py --ci` without firmware or `python tests/regress.py`
+with local ROMs. Use `python3` on Unix. Add `--games` or `--opcodes` for
+the optional suites. `--all` runs all four groups. See README.md for the
+required local files, downloads and separate VICE and native toolchain tests.
 
 Both systems passed the BASIC and GETIN checks, 161 CPU cycle checks,
 42 banking checks, CIA timers, the keyboard matrix and clickable keys,
@@ -44,7 +45,7 @@ Next compatibility work can compare the VIC-II probes against real hardware.
 Keep ROMs, roms.hxx, executables containing firmware, game files, screenshots
 and save images out of Git and CI artifacts. Preserve local files and use
 temporary disk copies for save tests. Game tests are optional. See README.md
-for filenames and controls. Run ./tests/regress.sh on Unix with local ROMs.
+for filenames and controls.
 
 ## PAL video follow-up
 
@@ -69,7 +70,7 @@ bus nibble applies when a second write follows the first.
 
 PAL demo checks
 ---------------
-The optional tests in tests/extras.sh use local builds in games/extras.
+The optional tests in tests/extras.py use local builds in games/extras.
 Keep the PRGs, third-party sources, firmware and VICE captures out of git.
 The Cubism builds use clauspruefer/c64_demos at 1ea24549c9379b6de8b3f77536385a4437665f3e,
 demos/cubism/part1 (cubism-logo) and part2 (cubism-sine). The Caruso builds

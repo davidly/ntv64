@@ -61,7 +61,7 @@ static void test2048(SDL_Window *window,unsigned ms) {
             break;
         case opening:
             check(tiles==2,"two starting tiles");
-            if (!memory[0xdc09]) return;
+            if (!cia::chips[0].tod.time[1]) return;
             std::copy_n(score,original.size(),original.begin());
             key('a');
             stage=move;

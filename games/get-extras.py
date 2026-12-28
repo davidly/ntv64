@@ -1,9 +1,10 @@
 """Fetch exact upstream test programs. Verify cached and fresh downloads."""
 import hashlib
 from pathlib import Path
-import subprocess
+import time
 import tempfile
 from urllib.parse import quote
+from urllib.request import urlopen
 
 games = [
     ("JoshLeonard/defuse64", "e22f554f535777d2b314ff56589df1be652f986c",
@@ -81,7 +82,15 @@ for repo, revision, path, digest in games:
         source = dest if dest.exists() else Path(tmp) / dest.name
         if source != dest:
             url = f'https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}'
-            subprocess.run(['curl', '-fsSL', '--retry', '2', url, '-o', source], check=True)
+            for attempt in range(3):
+                try:
+                    with urlopen(url, timeout=60) as response:
+                        source.write_bytes(response.read())
+                    break
+                except OSError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(2 ** attempt)
         if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
             raise SystemExit(f'Unexpected contents for {dest}')
         if source != dest:
