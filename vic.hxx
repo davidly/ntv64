@@ -574,6 +574,9 @@ inline void finishLines(unsigned elapsed) {
 inline void beforeAccess(unsigned elapsed,unsigned offset=0) {
     if (!capture && !rasterEnabled()) return;
     if (offset && elapsed) {
+        // An IRQ poll can look back into an already completed line.
+        // Repainting it would consume the new line's sprite shifters.
+        if (elapsed+lineCycles<=nextLine) return;
         finishLines(elapsed-1);
         paint(line(elapsed-1),((phase+elapsed-1)%lineCycles)*8+offset);
         return;

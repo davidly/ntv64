@@ -557,7 +557,9 @@ VM with only X11 forwarding needs separate audio routing for audible sound.
 The [SID register map](https://www.c64-wiki.com/wiki/SID) starts at $D400.
 The model uses a PAL clock of 985248 Hz, three oscillators, pulse width,
 noise, gate and ADSR, oscillator sync, ring modulation, a multimode resonant
-filter and master volume. OSC3 and ENV3 update once per CPU slice. The
+filter and master volume. Writes and reads of POTX, POTY, OSC3 or ENV3
+set the internal bus value returned by write-only and unused registers.
+Bus decay is not modeled. OSC3 and ENV3 advance to the CPU read cycle. The
 filter, combined waveforms and timing approximate a 6581. Analog chip
 variation and volume-register sample playback are outside this model.
 
@@ -690,26 +692,50 @@ run the following from the ntv64 root.
 ```sh
 git clone --filter=blob:none --sparse https://github.com/libsidplayfp/VICE-testprogs.git ../VICE-testprogs
 git -C ../VICE-testprogs checkout e7aa2aab2e5ac4208fcd53acd4bb237902149e4f
-git -C ../VICE-testprogs sparse-checkout set CIA VICII C64/carts/ef-test
+git -C ../VICE-testprogs sparse-checkout set CIA VICII CPU interrupts REU C64/carts/ef-test C64/bankio C64/openio general/banking00 general/Lorenz-2.15/src SID/busvalue SID/env_test
 python3 tests/vice.py ../VICE-testprogs
 python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
-Only the test build intercepts writes to $D7FF. The default run checks all
-60 cases. A timeout, missing file, crash or mismatch fails the run.
-`--survey` also runs any probes marked open in the manifest.
-The optional `--model` test submits an empty prompt, waits for
+Only the test build intercepts writes to `$D7FF`. The default run requires
+all 200 regression cases to pass. The optional `--survey` flag includes
+any cases marked open in the manifest. Currently both runs cover the same
+200 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
 | --- | ---: | ---: |
-| EasyFlash banking | 1 | 0 |
-| CIA | 37 | 0 |
-| VIC-II | 22 | 0 |
+| C64 banking, open I/O and EasyFlash | 3 | 0 |
+| CIA | 42 | 0 |
+| CPU | 25 | 0 |
+| REU | 25 | 0 |
+| SID | 4 | 0 |
+| VIC-II | 24 | 0 |
+| General banking and Lorenz tests | 67 | 0 |
+| Interrupts | 10 | 0 |
+| **Total** | **200** | **0** |
 
-The exact cases and cycle budgets are in [tests/vice.txt](tests/vice.txt).
-These include consecutive CIA2 interrupt register reads during NMI,
-sprite reuse after DMA and collisions during sprite reload.
+[tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
+budgets. The runner uses PAL 6569 and original CIA timing. It enables the
+512 KB expansion only for paths under `REU/`.
+The selection excludes probes requiring other hardware configurations,
+manual inspection or unsupported loaders.
+
+To measure which emulator code these probes execute, install Clang with
+matching `llvm-profdata` and `llvm-cov` tools on macOS or Linux. On macOS
+the runner uses `xcrun` to locate the LLVM tools.
+
+```sh
+CXX=clang++ python3 tests/vice.py ../VICE-testprogs --survey --coverage ../vice-coverage
+```
+
+Open `../vice-coverage/index.html` for annotated sources or read
+`summary.txt` for totals. Use a dedicated output directory outside the
+repository. The report covers the selected emulator source files in
+the VICE harness, including open probes when requested. It excludes
+the optional model run, the other regression suites and the GUI.
+Coverage measures execution. The guest result determines correctness.
+
 The separate VICE EAPI test requires an injected flash programming
 library and is outside this set.
 
@@ -719,8 +745,10 @@ Set `NTV64_REU=512` to emulate a Commodore 1750 with 512 KiB of
 volatile RAM. The expansion is off by default and disabled when a CRT
 is present. It supports stash, fetch, swap and verify, fixed addresses,
 autoload, $FF00 triggering and interrupts. DMA pauses CPU execution
-while the VIC, CIAs and drive continue. Individual bus cycles and
-verify failures near the end of a transfer are approximate.
+while the VIC, CIAs and drive continue. Partial register writes restore
+paired bytes from the programmed values. After a verify mismatch on the
+penultimate byte, the REU checks the last byte for end-of-transfer status
+without advancing the addresses again. VIC bus contention is approximate.
 
 ```sh
 NTV64_REU=512 NTV64_1541=1 ./monitor/monitor games/geos/GEOS64.D64 GEOS
@@ -902,6 +930,8 @@ hardware. macOS and Ubuntu produced identical counts.
 The 6510 data direction register ($0000) and port ($0001) select all
 eight standard memory maps without a cartridge. The low three bits
 control LORAM, HIRAM and CHAREN. Input pins on these lines read high.
+Bits 6 and 7 retain their last driven levels when switched to input.
+The emulator does not model charge decay on these pins.
 
 | Low bits | $A000–$BFFF | $D000–$DFFF | $E000–$FFFF |
 | --- | --- | --- | --- |
@@ -936,7 +966,10 @@ original chip's extra clock of interrupt delay. The default keeps the
 shorter delay. Both models track pending counts after a stop, delayed
 force loads and latch writes on the reload clock. Timer B decrements
 two clocks after a timer A underflow in cascade mode. A taken branch
-that stays on the same page polls for NMI before its last clock.
+that stays on the same page polls for NMI and CIA timer IRQ before its
+last clock. CLI, SEI and PLP use the previous interrupt mask for the
+poll. An NMI during BRK can redirect the vector while leaving the
+software interrupt flag set in the stacked status.
 
 The PHI2 timer tests cover startup with and without force load, reload
 timing, and the interrupt control register. A separate CIA1 probe uses
@@ -957,8 +990,11 @@ handlers in RAM, checks timer readback, chains B to A and verifies that
 CIA2 can interrupt with ordinary IRQs disabled.
 
 CIA timing is approximate at instruction boundaries. External CNT pulses
-and some internal pipeline delays are not modeled. The time-of-day clock is
-separate and still uses host time.
+and some internal pipeline delays are not modeled. Both CIA time-of-day
+clocks count 50 Hz pulses in emulated time. CRA bit 7 selects five or
+six pulses per tenth. Reading hours latches the clock until a tenths
+read. Writing hours stops it and writing tenths starts it. Set CRB bit 7
+to write the alarm instead. An alarm match sets interrupt source bit 2.
 
 ## PAL display timing
 
@@ -1209,7 +1245,7 @@ The monitor captures backgrounds, sprites and collisions as the beam advances.
 The command-line frontend samples collisions once per frame when raster
 interrupts are disabled. Raster reads
 use PAL timing (312 lines of 63 cycles). The monitor maps two sets of
-keys to the active-low joystick inputs on CIA1. CIA1 has a basic time-of-day clock.
+keys to the active-low joystick inputs on CIA1. Both CIAs have time-of-day clocks.
 Cycle-accurate CIA and raster timing, physical gamepads, tape and full 1541 hardware emulation
 remain unimplemented. See the D64 section for disk support. Other hardware polling can still stall. Keep source listings on the host. Reset and quit lose edits.
 

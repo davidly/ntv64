@@ -14,7 +14,7 @@ from drive import blank_disk
 root = Path(__file__).resolve().parents[1]
 
 
-def build(tmp, source='native.cxx', defines=()):
+def build(tmp, source='native.cxx', defines=(), extra_flags=()):
     sources = [root/'tests'/source, root/'mos6502.cxx']
     if os.name == 'nt':
         sdl = Path(os.environ['SDL2_DIR'])
@@ -26,7 +26,7 @@ def build(tmp, source='native.cxx', defines=()):
     flags = shlex.split(subprocess.check_output(
         ['pkg-config', '--cflags', '--libs', 'sdl2'], text=True))
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O3', '-I', root,
-                    *('-D'+d for d in defines), *sources, *flags, '-o', tmp/'guest'], check=True)
+                    *('-D'+d for d in defines), *sources, *flags, *extra_flags, '-o', tmp/'guest'], check=True)
     return tmp/'guest'
 
 

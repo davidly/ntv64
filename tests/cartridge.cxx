@@ -78,13 +78,23 @@ static void expansion() {
     setup(0x400,0,2);
     store(0xdf09,0xa0);
     store(0xdf01,0x93); // mismatch IRQ
-    finish(1);
+    finish(2); // verify checks the final byte after a penultimate mismatch
     assert(banking::peek(0xdf00)==0xb0);
+    assert(reu::host==0x401 && reu::address==1 && reu::remaining==1);
     uint8_t readStatus[]={0xad,0,0xdf};
     cpu.pc=0x200;
     memcpy(memory+cpu.pc,readStatus,3);
     cpu.emulate(4);
     assert(cpu.a==0xb0 && banking::peek(0xdf00)==0x10);
+    // A matching final byte also signals end of transfer.
+    reu::ram[1]=memory[0x401];
+    setup(0x400,0,2);
+    store(0xdf01,0x93);
+    finish(2);
+    assert(reu::read(0)==0xf0);
+    // A partial length write restores the other programmed byte.
+    store(0xdf08,0);
+    assert(reu::peek(7)==2);
     setup(0x500,0,32,64); // fixed expansion address
     store(0xdf01,0x91);
     finish(32);

@@ -2,7 +2,38 @@
 #include <initializer_list>
 #include "timers.hxx"
 
+static void clockTests() {
+    for (bool pal : {false,true}) {
+        cia::Chip c;
+        c.write(13,0x84);
+        c.write(15,128);
+        c.write(11,0x92); // noon alarm, no AM/PM inversion
+        c.write(15,0);
+        c.write(11,0x11);
+        c.write(10,0x59);
+        c.write(9,0x59);
+        c.write(8,9);
+        assert(c.read(11)==0x11);
+        for (int i=0;i<(pal?4:5);++i) assert(!c.tod.pulse(pal));
+        assert(c.tod.pulse(pal));
+        c.alarmMatch();
+        assert(c.read(13)==0x84);
+        assert(c.read(10)==0x59 && c.read(8)==9); // snapshot
+        assert(c.read(11)==0x92 && !c.read(8));
+        c.write(11,0x92);
+        assert(!c.tod.running && c.read(11)==0x12);
+        c.write(9,0x1f);
+        c.write(8,0x0f);
+        for (int i=0;i<(pal?5:6);++i) c.tod.pulse(pal);
+        assert(c.read(8)==0 && c.read(9)==0x1f);
+        c.write(8,9);
+        for (int i=0;i<(pal?5:6);++i) c.tod.pulse(pal);
+        assert(c.read(9)==0x10 && c.read(10)==0);
+    }
+}
+
 int main() {
+    clockTests();
     // PAL register sweeps for both interrupt delays. Sample each offset in a separate run
     // because reading the interrupt control register clears the flags.
     for (bool original : {false,true}) for (int timer=0;timer<2;++timer) for (int force : {0,16})

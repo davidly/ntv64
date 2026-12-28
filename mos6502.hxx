@@ -22,10 +22,14 @@ struct MOS_6502
 
     bool fNegative, fOverflow, fUnused, fDecimal, fInterruptDisable, fZero, fCarry;
 
+    // CLI, SEI and PLP update I after the interrupt polling point.
+    bool polledIRQ=false;
+    bool oldMask=false, useOldMask=false, deferTimerIRQ=false;
     bool jammed=false;
     void irq(bool nmi=false);
     void power_on()
     {
+        polledIRQ=useOldMask=deferTimerIRQ=false;
         jammed=false;
         pc = memory[ 0xfffc ] | ( memory[ 0xfffd ] << 8 );
         fInterruptDisable = true; // the only flag with a defined value on reset

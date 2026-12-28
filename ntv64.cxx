@@ -21,7 +21,7 @@
 #include "roms.hxx"
 #include "audio.hxx"
 
-#include "cia.hxx"
+#include "timers.hxx"
 #include "d64.hxx"
 #include "drive.hxx"
 static D64 disk;
@@ -59,8 +59,6 @@ static void clearControls() {
 }
 static bool joystickMode=false;
 static bool diskProgram=false,diskJoystick=false;
-static TimeOfDay tod;
-void todWrite(uint16_t address) { tod.write(address); }
 
 CDJLTrace tracer;
 static std::deque<uint8_t> keys;
@@ -420,7 +418,7 @@ static void reset() {
     memcpy(memory+0xe000,kernalRom,sizeof kernalRom);
     memory[0x91]=255;
     memory[0xdc01]=255; // no physical keys held during ROM keyboard scan
-    tod={};
+    cia::mainsPhase=0;
     for (auto& chip:cia::chips) chip={};
     const char *ciaModel=std::getenv("NTV64_CIA");
     cia::original=ciaModel && !strcmp(ciaModel,"6526");
@@ -441,6 +439,7 @@ static void reset() {
     clearControls();
     joystickMode=diskProgram=diskJoystick=false;
     cpu={};
+    banking::floating=banking::sidBus=0;
     cart::reset();
     const char *expansion=std::getenv("NTV64_REU");
     reu::reset(cart::mode==cart::Off && expansion && !strcmp(expansion,"512"));
@@ -461,7 +460,6 @@ static void runSlice() {
 #ifdef MONITOR
     warp.update();
 #endif
-    tod.update(std::chrono::steady_clock::now());
     if (interrupt) {
         interrupt=0;
         keys.clear();

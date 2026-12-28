@@ -1,40 +1,68 @@
 #pragma once
-#include "timers.hxx"
+#include <array>
+#include <cstdint>
 
-// CIA1 time-of-day clock. Hour writes stop it and tenths writes restart
-// it. Time is stored in BCD. The read latch and alarm are not modeled.
+namespace cia {
+// The PAL machine supplies 50 mains pulses per emulated second.
+// Register order is tenths, seconds, minutes and hours, all packed BCD.
 struct TimeOfDay {
-    using Clock=std::chrono::steady_clock;
-    Clock::time_point last;
-    bool running=false;
+    std::array<uint8_t,4> time{0,0,0,1}, alarm{}, snapshot{};
+    bool running=false,latched=false;
+    unsigned divider=0;
 
-    static int decimal(int v) { return 10*(v>>4)+(v&15); }
-    static uint8_t bcd(int v) { return 16*(v/10)+v%10; }
-
-    void write(uint16_t address) {
-        if (cia::chips[0].timers[1].control&128) return;
-        if (address==0xdc0b) running=false;
-        if (address==0xdc08) {
-            running=true;
-            last=Clock::now();
+    uint8_t read(unsigned n) {
+        if (n==3 && !latched) {
+            snapshot=time;
+            latched=true;
         }
+        uint8_t value=latched ? snapshot[n] : time[n];
+        if (!n) latched=false;
+        return value;
     }
-    void update(Clock::time_point now) {
-        if (!running) return;
-        using Tenths=std::chrono::duration<int64_t,std::deci>;
-        auto elapsed=std::chrono::duration_cast<Tenths>(now-last);
-        if (!elapsed.count()) return;
-        last+=std::chrono::duration_cast<Clock::duration>(elapsed);
-        auto r=memory+0xdc08;
-        int64_t t=elapsed.count()+(r[0]&15);
-        r[0]=t%10;
-        t=t/10+decimal(r[1]);
-        r[1]=bcd(t%60);
-        t=t/60+decimal(r[2]);
-        r[2]=bcd(t%60);
-        if (t>=60) {
-            int hour=(decimal(r[3]&31)%12+((r[3]&128)?12:0)+t/60)%24;
-            r[3]=bcd(hour%12 ? hour%12 : 12)|(hour>=12 ? 128 : 0);
+    bool write(unsigned n,uint8_t v,bool setAlarm) {
+        static constexpr uint8_t masks[]={15,127,127,159};
+        v&=masks[n];
+        if (!setAlarm) {
+            if (n==3) {
+                running=false;
+                if ((v&31)==0x12) v^=128;
+            } else if (!n && !running) {
+                divider=0;
+                running=true;
+            }
         }
+        auto& dest=setAlarm ? alarm[n] : time[n];
+        if (dest==v) return false;
+        dest=v;
+        return time==alarm;
+    }
+    bool pulse(bool hz50) {
+        if (!running || ++divider<(hz50 ? 5u : 6u)) return false;
+        divider=0;
+        // Each digit is a separate counter. Even invalid BCD digits
+        // wrap at their physical width without generating a carry.
+        time[0]=(time[0]+1)&15;
+        if (time[0]==10) {
+            time[0]=0;
+            for (unsigned n=1;n<=2;++n) {
+                unsigned units=(time[n]+1)&15;
+                if (units!=10) {
+                    time[n]=(time[n]&0x70)|units;
+                    return time==alarm;
+                }
+                time[n]=(time[n]+0x10)&0x70;
+                if (time[n]!=0x60) return time==alarm;
+                time[n]=0;
+            }
+            auto& hour=time[3];
+            if ((hour&31)==0x12) hour=(hour&128)|1;
+            else if ((hour&31)==9) hour+=7;
+            else {
+                hour=(hour&0x90)|((hour+1)&15);
+                if ((hour&31)==0x12) hour^=128;
+            }
+        }
+        return time==alarm;
     }
 };
+}

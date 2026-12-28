@@ -5,7 +5,9 @@
 // Stock 6510 port. Inputs on the banking pins are pulled
 // high. Keep the output latch separate from the value read at $0001.
 namespace banking {
-inline uint8_t port() { return (memory[1]&memory[0])|(0x17&~memory[0]); }
+// Floating P6/P7 retain their last driven levels on a switch to input.
+inline uint8_t floating=0, sidBus=0;
+inline uint8_t port() { return (memory[1]&memory[0])|((0x17|floating)&~memory[0]); }
 inline bool kernal() { return cart::mode!=cart::Ultimax && (port()&2); }
 inline bool io() { return cart::mode==cart::Ultimax || ((port()&4) && (port()&3)); }
 inline bool underROM(uint16_t a) {

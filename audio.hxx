@@ -6,10 +6,12 @@
 #include "sid.hxx"
 
 // The CPU produces samples up to each register change. SDL consumes this
-// short queue, continuing the same synthesizer when BASIC blocks on input.
+// short queue, continuing from a snapshot when BASIC blocks on input.
 // SDL serializes the callback with the device lock held by the producer.
 class Audio {
-    Mos6581 sid;
+    // Host underruns must never advance guest-visible OSC3 or ENV3.
+    Mos6581 sid,tail;
+    bool continuing=false;
     SDL_AudioDeviceID device=0;
     static constexpr unsigned capacity=4096;
     int16_t buffer[capacity]{};
@@ -28,8 +30,13 @@ class Audio {
         }
         auto out=reinterpret_cast<int16_t*>(bytes);
         for (int i=0;i<len/2;++i) {
-            if (!a.count) out[i]=a.sid.sample();
+            if (!a.count) {
+                if (!a.continuing) a.tail=a.sid;
+                a.continuing=true;
+                out[i]=a.tail.sample();
+            }
             else {
+                a.continuing=false;
                 out[i]=a.buffer[a.head];
                 a.head=(a.head+1)%capacity;
                 --a.count;
@@ -56,11 +63,15 @@ class Audio {
         deadline=Clock::now();
     }
     void advance(unsigned cycle) {
-        remainder+=(cycle-lastCycle)*Mos6581::sampleHz;
-        lastCycle=cycle;
-        while (remainder>=Mos6581::clockHz) {
+        while (lastCycle<cycle) {
+            unsigned next=(Mos6581::clockHz-remainder+Mos6581::sampleHz-1)/Mos6581::sampleHz;
+            unsigned step=std::min(cycle-lastCycle,next);
+            sid.advance(step);
+            lastCycle+=step;
+            remainder+=step*Mos6581::sampleHz;
+            if (step<next) break;
             remainder-=Mos6581::clockHz;
-            auto sample=sid.sample();
+            auto sample=sid.output();
             if (device && !fast && count<capacity) {
                 buffer[(head+count)%capacity]=sample;
                 ++count;
@@ -81,6 +92,14 @@ public:
         if (device) SDL_CloseAudioDevice(device);
         if (initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
         *this=Audio{};
+    }
+    uint8_t read(unsigned reg,unsigned cycle) {
+        if (!started) return memory[0xd400+reg];
+        if (device) SDL_LockAudioDevice(device);
+        advance(cycle);
+        uint8_t value=reg==27 ? sid.oscillator3() : sid.envelope3();
+        if (device) SDL_UnlockAudioDevice(device);
+        return value;
     }
     void write(int reg,uint8_t value,unsigned cycle) {
         if (reg>=25 || (!started && !value)) return;
@@ -136,3 +155,4 @@ public:
 };
 static Audio audio;
 void sid_write(unsigned reg,uint8_t value,unsigned cycles) { audio.write(reg,value,cycles); }
+uint8_t sid_read(unsigned reg,unsigned cycles) { return audio.read(reg,cycles); }

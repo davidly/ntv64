@@ -978,6 +978,7 @@ static void timerInterrupts() {
     // At IRQ entry the saved PC identifies the last completed NOP.
     for (int latch=6;latch<30;++latch) {
         prepare();
+        cia::original=false; // The return addresses below use the shorter CIA delay.
         cia::chips[0]={};
         auto& chip=cia::chips[0];
         chip.write(4,latch);
@@ -994,6 +995,44 @@ static void timerInterrupts() {
 }
 
 static void busReads() {
+    prepare();
+    // A pending IRQ lets the instruction after CLI complete, even when
+    // that instruction sets I again. The stack contains the new status.
+    cia::chips[0].asserted=true;
+    memory[0x2000]=0x58;
+    memory[0x2001]=0x78;
+    cpu.sp=0xff;
+    cpu.emulate(2);
+    cpu.emulate(2);
+    assert(cpu.pc==0x2002 && cpu.fInterruptDisable);
+    cpu.emulate(7);
+    assert(cpu.sp==0xfc && memory[0x1fe]==2 && (memory[0x1fd]&4));
+    prepare();
+    // Last driven upper port bits survive writes while configured as inputs.
+    const uint8_t code[]={0xa9,0xff,0x85,0,0x85,1,0xa9,0,0x85,0,0x85,1,0xa5,1};
+    memcpy(memory+cpu.pc,code,sizeof code);
+    cpu.emulate(19);
+    assert((cpu.a&0xc0)==0xc0);
+    prepare();
+    const uint8_t sid[]={0xa9,0xa5,0x8d,0x10,0xd4,0xad,0x3f,0xd4,0xad,0x19,0xd4,0xad,0x11,0xd4};
+    memcpy(memory+cpu.pc,sid,sizeof sid);
+    memory[0xd419]=0x42;
+    cpu.emulate(10);
+    assert(cpu.a==0xa5);
+    cpu.emulate(8);
+    assert(cpu.a==0x42);
+
+    prepare();
+    // Voice 3 advances half an OSC3 unit per clock. Both reads occur
+    // before the first audio sample. The unused register echoes OSC3.
+    const uint8_t liveSid[]={
+        0xa9,0x80,0x8d,0x0f,0xd4,0xa9,0x20,0x8d,0x12,0xd4,
+        0xad,0x1b,0xd4,0xae,0x1f,0xd4,0xac,0x3b,0xd4
+    };
+    memcpy(memory+cpu.pc,liveSid,sizeof liveSid);
+    cpu.emulate(24);
+    assert(cpu.a==5 && cpu.x==5 && cpu.y==9);
+
     prepare();
     // The first, eleventh, sixteenth and fifty-sixth PAL cycles fetch
     // a sprite pointer, refresh data, an ECM idle byte and an idle byte.

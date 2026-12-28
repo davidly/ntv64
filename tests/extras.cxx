@@ -653,11 +653,14 @@ static void rex() {
     advanceFrames(1820);
     check(memory[0xd015]==127 && memory[0xd001]==206,"intro finished");
     press(SDLK_f);
-    advanceFrames(150);
+    // C-Rex reads CIA1 tenths and seconds to vary obstacle spacing.
+    advanceFrames(160);
     press(SDLK_w,30);
     check(memory[0xd001]<180 && memory[0xd003]==memory[0xd001],"jump over cactus");
-    advanceFrames(290);
-    check(memory[0xd001]==206 && hasText("NO INTERNET CONNECTION.") && hasText("000210"),
+    advanceFrames(50);
+    check(memory[0xd001]==206 && hasText("000249"),"land before next cactus");
+    advanceFrames(240);
+    check(memory[0xd001]==206 && hasText("NO INTERNET CONNECTION.") && hasText("000289"),
           "landing, collision and score");
     puts("C-Rex Offline passed");
 }
@@ -719,9 +722,12 @@ static void arcadeStart() {
     int x=memory[0xd000];
     int score=memory[0x43e];
     advanceFrames(50);
-    press(SDLK_d,50);
+    // In Space Firehawk stop short of the right edge and keep firing
+    // through the next wave. Check the same ten-point hit below.
+    bool firehawk=game=="sfirehawk64";
+    press(SDLK_d,firehawk ? 20 : 50);
     advanceFrames(100);
-    press(SDLK_f,60);
+    press(SDLK_f,firehawk ? 120 : 60);
     advanceFrames(90);
     press(SDLK_a,50);
     advanceFrames(100);

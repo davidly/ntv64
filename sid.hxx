@@ -12,7 +12,8 @@ private:
     uint8_t reg[25]={};
     struct Voice {
         uint32_t phase=0, noise=0x7ffff8;
-        unsigned timer=0, divider=0;
+        unsigned timer=0, divider=0, divisor=1, pending=0;
+        bool rising=false;
         uint8_t env=0;
         enum {attack, decay, release} state=release;
 
@@ -21,17 +22,33 @@ private:
                 9,32,63,95,149,220,267,313,392,977,1954,3126,3907,11720,19532,31251
             };
             int rate=state==attack ? r[5]>>4 : (state==decay ? r[5]&15 : r[6]&15);
+            // A rate match starts a four-clock pipeline. The direction
+            // latches one clock later, so a falling gate can still reverse
+            // the step. Divided decay/release adds a clock before this.
+            if (pending==4) rising=state==attack;
+            if (pending && !--pending) {
+                if (rising) {
+                    if (++env==255 && state==attack) state=decay;
+                } else if (env && (state==release || env!=(r[6]>>4)*17)) --env;
+                // The exponential divider changes only at threshold
+                // crossings, including crossings during attack.
+                switch (env) {
+                    case 0: case 255: divisor=1; break;
+                    case 93: divisor=2; break;
+                    case 54: divisor=4; break;
+                    case 26: divisor=8; break;
+                    case 14: divisor=16; break;
+                    case 6: divisor=30; break;
+                }
+            }
             if (++timer<periods[rate]) return;
             timer=0;
             if (state==attack) {
-                if (env<255) ++env;
-                if (env==255) state=decay;
+                pending=4;
                 divider=0;
-            } else {
-                unsigned delay=env>=93?1:env>=54?2:env>=26?4:env>=14?8:env>=6?16:30;
-                if (++divider<delay) return;
+            } else if (++divider>=divisor) {
                 divider=0;
-                if (env && (state==release || env>(r[6]>>4)*17)) --env;
+                if (env) pending=divisor==1?4:5;
             }
         }
 
@@ -76,7 +93,8 @@ public:
             Voice& v=voice[address/7];
             if ((value^reg[address])&1) {
                 v.state=(value&1)?Voice::attack:Voice::release;
-                v.timer=v.divider=0;
+                // A rising gate at a rate match can unfreeze zero.
+                if ((value&1) && !v.timer && !v.env) v.pending=4;
             }
             if (value&8) {v.phase=0; v.noise=0x7ffff8;}
         }
@@ -93,13 +111,21 @@ public:
 
     int16_t sample() {
         fraction+=clockHz;
-        while (fraction>=sampleHz) {
-            fraction-=sampleHz;
+        advance(fraction/sampleHz);
+        fraction%=sampleHz;
+        return output();
+    }
+
+    void advance(unsigned cycles) {
+        while (cycles--) {
             bool rise[3];
             for (int i=0;i<3;++i) rise[i]=voice[i].step(reg+i*7);
             for (int i=0;i<3;++i)
                 if ((reg[i*7+4]&2) && rise[(i+2)%3]) voice[i].phase=0;
         }
+    }
+
+    int16_t output() {
         float dry=0,input=0;
         for (int i=0;i<3;++i) {
             auto r=reg+i*7;

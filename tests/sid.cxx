@@ -27,6 +27,17 @@ static double energy(int mode,int cutoff) {
 }
 
 int main() {
+    // Changing gate one clock after the rate match leaves the
+    // increment in flight. Changing it on the match reverses it.
+    for (unsigned extra:{0u,1u}) {
+        Mos6581 pulse;
+        pulse.write(18,1);
+        pulse.advance(9*20+extra);
+        assert(pulse.envelope3()==20);
+        pulse.write(18,0);
+        pulse.advance(4-extra);
+        assert(pulse.envelope3()==(extra ? 21 : 19));
+    }
     Mos6581 sid;
     sid.write(20,0x80);
     sid.write(18,0x11);

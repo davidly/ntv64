@@ -4,20 +4,49 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from cc64 import build
+
+
+def report(exe, folder, output):
+    tools = ['xcrun'] if sys.platform == 'darwin' else []
+    profile = folder/'vice.profdata'
+    subprocess.run([*tools, 'llvm-profdata', 'merge', '-sparse',
+                    *folder.glob('*.profraw'), '-o', profile], check=True)
+    root = Path(__file__).resolve().parents[1]
+    sources = [root/name for name in (
+        'mos6502.cxx', 'mos6502.hxx', 'ntv64.cxx', 'banking.hxx', 'cartridge.hxx',
+        'cia.hxx', 'timers.hxx', 'reu.hxx', 'vic.hxx', 'sid.hxx', 'audio.hxx',
+        'drive.hxx', 'd64.hxx', 'keyboard.hxx')]
+    options = [exe, '-instr-profile='+str(profile), *sources]
+    output.mkdir(parents=True, exist_ok=True)
+    summary = subprocess.check_output([*tools, 'llvm-cov', 'report', *options], text=True)
+    print(summary)
+    (output/'summary.txt').write_text(summary)
+    subprocess.run([*tools, 'llvm-cov', 'show', *options, '-format=html',
+                    '-output-dir='+str(output)], check=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', type=Path)
     parser.add_argument('--survey', action='store_true', help='also run known failing probes')
     parser.add_argument('--model', type=Path, help='optional ternary.c64 gen.crt')
+    parser.add_argument('--coverage', type=Path, help='write LLVM line coverage and HTML (Clang)')
     args = parser.parse_args()
+    if args.coverage and os.name == 'nt':
+        parser.error('Use a Clang build on macOS or Linux for coverage.')
     env = dict(os.environ, NTV64_MUTE='1', NTV64_REU='0', NTV64_1541='0',
                NTV64_CIA='6526', NTV64_VIC='6569')
     passed = failures = known = 0
     with tempfile.TemporaryDirectory() as tmp:
-        exe = build(Path(tmp), 'vice.cxx', ('TEST_VICE',))
+        flags = ()
+        if args.coverage:
+            os.environ.setdefault('CXX', 'clang++')
+            flags = ('-fprofile-instr-generate', '-fcoverage-mapping')
+            env['LLVM_PROFILE_FILE'] = str(Path(tmp)/'vice-%m.profraw')
+        exe = build(Path(tmp), 'vice.cxx', ('TEST_VICE',), flags)
         cases = Path(__file__).with_name('vice.txt').read_text().splitlines()
         for line in cases:
             if not line or line.startswith('#'):
@@ -26,6 +55,7 @@ def main():
             if status == 'open' and not args.survey:
                 continue
             path = (args.suite/name).resolve(strict=True)
+            env['NTV64_REU'] = '512' if name.startswith('REU/') else '0'
             p = subprocess.run([exe, path, cycles], cwd=tmp, env=env, timeout=60,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if p.returncode == 0:
@@ -38,7 +68,10 @@ def main():
                 failures += 1
                 print('FAIL', name, p.stderr.strip())
         print(f'{passed} passed, {known} known mismatches, {failures} unexpected failures')
+        if args.coverage:
+            report(exe, Path(tmp), args.coverage)
         if args.model:
+            env['NTV64_REU'] = '0'
             p = subprocess.run([exe, args.model.resolve(), 'model'], cwd=tmp, env=env,
                                timeout=420, check=True, capture_output=True)
             header, text = p.stdout.decode().splitlines()

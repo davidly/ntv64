@@ -105,7 +105,7 @@ static constexpr Instruction ins_6502[256] = {
     /*fc*/ {3,4,"nop a16,x"}, {3,4,"sbc a16,x"}, {3,7,"inc a16,x"}, {3,7,"isc a16,x"},
 };
 
-static uint8_t readByte(uint16_t a,unsigned cycles);
+static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining=0);
 static uint16_t get_word(uint16_t a,unsigned cycles=0) {
     uint8_t lo=readByte(a,cycles);
     return lo | (readByte(uint16_t(a+1),cycles) << 8);
@@ -130,8 +130,8 @@ static uint16_t get_word_pagewrap( uint16_t offset,unsigned cycles )
 extern bool diskChannel(uint16_t pc);
 extern void diskTransfer(bool save);
 extern int prepareDiskLoad();
-extern void todWrite(uint16_t address);
-static uint8_t readByte(uint16_t a,unsigned cycles) {
+extern uint8_t sid_read(unsigned reg,unsigned cycles);
+static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
     if (drive::running) return drive::read(a);
 #ifdef TEST_6502
     return memory[a]; // Flat 64K address space for standalone CPU vectors.
@@ -144,7 +144,16 @@ static uint8_t readByte(uint16_t a,unsigned cycles) {
     if (a>=0xdf00 && a<=0xdfff && reu::enabled && banking::io())
         return reu::read(a&31);
     if (a<0xd000 || a>=0xde00 || !banking::io()) return banking::peek(a);
-    if (a==0xd019 && memory[0xd015] && cycles>1) vic::beforeAccess(cycles-1,4);
+    if (a>=0xd400 && a<0xd800) {
+        unsigned reg=a&31;
+        if (reg==27 || reg==28) banking::sidBus=sid_read(reg,cycles);
+        else if (reg==25 || reg==26) banking::sidBus=memory[0xd400+reg];
+        return banking::sidBus;
+    }
+    if (a==0xd019 && cycles) {
+        if (memory[0xd015] && cycles>1) vic::beforeAccess(cycles-1,4);
+        vic::finishLines(cycles-1);
+    }
     if (a==0xd01a) return memory[a]|0xf0;
     if (a==0xd019) return memory[a]|0x70|(vic::irqPending() ? 128 : 0);
     // Sample the final bus cycle of the read, before the next instruction.
@@ -162,6 +171,9 @@ static uint8_t readByte(uint16_t a,unsigned cycles) {
     if ((a&0xfe00)==0xdc00) {
         a&=0xff0f;
         auto& chip=cia::chips[(a>>8)&1];
+        // An ICR read clears the pin, but cannot undo a request
+        // sampled on the penultimate clock of the instruction.
+        if (a==0xdc0d && remaining<=1 && chip.asserted && chip.delay<=remaining) cpu.polledIRQ=true;
         if (cia::timerRegister(a&15)) return chip.read(a&15);
         if (a==0xdc00) return readPort(0);
         if (a==0xdc01) return chip.portB(readPort(1));
@@ -189,10 +201,12 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
     memory[a]=v;
     return;
 #endif
+    if (!a) banking::floating=banking::port()&0xc0;
     if (a==0xff00 && reu::armed) reu::start();
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a&0xf000)!=0xd000) return;
     if ((a&0xf000)!=0xd000 || !banking::io()) {
-        if (a>=0x200 && (a&0xc000)==vic::bank()) vic::beforeAccess(cycles);
+        // REU fixed-address streams can overwrite glyphs in zero page.
+        if ((a>=0x200 || reu::active) && (a&0xc000)==vic::bank()) vic::beforeAccess(cycles);
         banking::ram(a)=v;
         return;
     }
@@ -206,7 +220,6 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
             return;
         }
     }
-    if (a==0xdc08 || a==0xdc0b) todWrite(a);
 #ifdef TEST_VICE
     if (a==0xd7ff) {
         extern int testResult;
@@ -216,7 +229,19 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
 #endif
     if (a>=0xd400 && a<0xd800) {
         a=0xd400+(a&31);
+        banking::sidBus=v;
+        if ((a&31)>=25) return;
         sid_write(a&31,v,cycles);
+    }
+    if (a==0xd019) {
+        // Poll before acknowledging. The collision latch can still
+        // change between the poll and the write to D019.
+        if (cycles>2) vic::beforeAccess(cycles-2,4);
+        vic::finishLines(cycles-1);
+        if (vic::irqSampled(cycles)) cpu.polledIRQ=true;
+        if (memory[0xd015] && cycles>1) vic::beforeAccess(cycles-1,4);
+        memory[a]&=~(v&15);
+        return;
     }
     if ((memory[a]!=v || (vic::mos8565 && a>=0xd020 && a<=0xd02e)) &&
         (a<=0xd02e || (a>=0xd800 && a<0xdc00) || a==0xdd00 || a==0xdd02))
@@ -229,10 +254,7 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
             vic::pipe.scrollWrite(cycles,v,banking::peek(next));
         }
     }
-    if (a==0xd019) {
-        memory[a]&=~(v&15);
-        return;
-    }
+
     memory[a]=v;
     if (drive::enabled() && (a==0xdd00 || a==0xdd02)) {
         drive::catchUp();
@@ -425,7 +447,7 @@ void MOS_6502::op_php(bool software)
 } //op_php
 
 void MOS_6502::irq(bool nmi) {
-    if (!nmi && fInterruptDisable) return;
+    // The caller already sampled I, possibly before CLI, SEI or PLP.
     push(pc>>8);
     push(pc&255);
     op_php(false);
@@ -502,7 +524,7 @@ void MOS_6502::undocumented(uint8_t op,unsigned& cycles) {
     if (pc==0x0fbc && op==0xaf) ++sortLoads;
     if (pc==0x0fc1 && op==0xcb) ++sortSubtracts;
 #endif
-    uint8_t operand=get_byte(pc+1);
+    uint8_t operand=readByte(pc+1,cycles,ins_6502[op].cycles-2);
     uint16_t addr=operand;
     if (ins_6502[op].length==3) addr|=get_byte(pc+2)<<8;
     switch (op) {
@@ -642,11 +664,14 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                 vic::beforeAccess(cycles-1,4);
             bool nmi=cia::chips[1].nmiReady() && !cia::chips[1].deferNmi;
             cia::chips[1].deferNmi=false;
-            bool request=(reu::enabled && (reu::reg[0]&128)) || cia::chips[0].irqSampled() || vic::irqSampled(cycles);
+            bool masked=useOldMask ? oldMask : fInterruptDisable;
+            useOldMask=false;
+            bool request=polledIRQ || (reu::enabled && (reu::reg[0]&128)) || (!deferTimerIRQ && cia::chips[0].irqSampled()) || vic::irqSampled(cycles);
             // PB4 can change the opcode fetched from VIC I/O after the IRQ poll.
             if (vic::pen.pulse) vic::pen.clock(vic::line(cycles),(vic::phase+cycles)%vic::lineCycles);
-            if (nmi || (request && !fInterruptDisable)) {
-                cia::chips[1].edge=false;
+            polledIRQ=deferTimerIRQ=false;
+            if (nmi || (request && !masked)) {
+                if (nmi) cia::chips[1].edge=false;
                 if (drive::enabled()) {
                     drive::catchUp();
                     ++drive::interrupts;
@@ -706,15 +731,39 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
         }
 #endif
+        // A CIA timer can stop on the very clock its control register
+        // supplies the opcode. Sample it after clocking that cycle.
+        unsigned fetched=((pc&0xfe00)==0xdc00 && !drive::running && banking::io());
+        if (fetched) tick(cycles,1);
         uint8_t op = get_byte(pc);
         // Stop before a drive bus access whose last cycle is still
         // in the future. Carry unused clocks to the next IEC boundary.
         if (drive::running && cycles+ins_6502[op].cycles>maxcycles) break;
-        // Stop at the first data read for indexed STA and absolute
-        // INC/DEC. Each subsequent bus access can affect CIA interrupts.
-        if ((op&0xcf)==0xce) tick(cycles,4);
-        else if (op==0x91 || op==0x99 || op==0x9d) tick(cycles,ins_6502[op].cycles-1);
-        else tick(cycles,ins_6502[op].cycles,writes[op]);
+        if (!drive::running && (op==0x28 || op==0x58 || op==0x78)) {
+            oldMask=fInterruptDisable;
+            useOldMask=true;
+        }
+        // When executing loads or ALU reads from CIA registers, fetch
+        // each operand on its bus clock. ICR reads have side effects.
+        // Split indexed stores and absolute RMW before the data read.
+        unsigned mode=op&31;
+        bool fetch=fetched &&
+                   (op<0x80 || op>=0xa0) && (mode==5 || mode==13 || mode==25 ||
+                   (op>=0xa0 && op<0xc0 && (mode==4 || mode==6 || mode==12 || mode==14)));
+        uint16_t operand=0;
+        if (fetch) {
+            tick(cycles,2-fetched);
+            operand=readByte(pc+1,cycles,ins_6502[op].cycles-2);
+            if (ins_6502[op].length==3) {
+                tick(cycles,1);
+                bool carry=mode==25 && operand+y>255;
+                operand|=readByte(pc+2,cycles,ins_6502[op].cycles-3+carry)<<8;
+            }
+            tick(cycles,ins_6502[op].cycles-ins_6502[op].length);
+        } else if (!op) tick(cycles,5-fetched,writes[0]>>fetched);
+        else if ((op&0xcf)==0xce || (op<0x80 && (op&15)==14)) tick(cycles,4-fetched);
+        else if (op==0x91 || op==0x99 || op==0x9d) tick(cycles,ins_6502[op].cycles-1-fetched);
+        else tick(cycles,ins_6502[op].cycles-fetched,writes[op]>>fetched);
 
         switch( op )  // switch on fixed opcodes to use a jump table
         {
@@ -725,7 +774,12 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
                 push( address & 0xff );
                 op_php(); // push with old state of interrupt flag
                 fInterruptDisable = true;
-                pc = get_word(0xfffe,cycles); // jump to the IRQ software interrupt vector
+                // NMI can redirect BRK without changing the stacked B bit.
+                bool hijack=!drive::running && cia::chips[1].nmiReady();
+                if (hijack) cia::chips[1].edge=false;
+                tick(cycles,2);
+                if (!drive::running && cia::chips[1].nmiReady()) cia::chips[1].deferNmi=true;
+                pc=get_word(hijack ? 0xfffa : 0xfffe,cycles);
                 continue;
             }
             case 0x01: case 0x21: case 0x41: case 0x61: case 0xc1: case 0xe1: /* ora/and/eor/adc/cmp/sbc (a8, x) */
@@ -743,7 +797,7 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
             case 0x05: case 0x25: case 0x45: case 0x65: case 0xc5: case 0xe5: /* ora/and/eor/adc/cmp/sbc a8 */
             {
-                op_math( op, get_byte( get_byte( cpu.pc + 1 ) ) );
+                op_math( op, get_byte( (fetch ? operand : get_byte(pc+1)) ) );
                 break;
             }
             case 0x15: case 0x35: case 0x55: case 0x75: case 0xd5: case 0xf5: /* ora/and/eor/adc/cmp/sbc a8, x */
@@ -758,13 +812,13 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             }
             case 0x19: case 0x39: case 0x59: case 0x79: case 0xd9: case 0xf9: /* ora/and/eor/adc/cmp/sbc a16, y */
             {
-                address = indexed_read( get_word(cpu.pc + 1,cycles), cpu.y, cycles );
+                address = indexed_read( (fetch ? operand : get_word(pc+1,cycles)), cpu.y, cycles );
                 op_math( op, get_byte( address ) );
                 break;
             }
             case 0x0d: case 0x2d: case 0x4d: case 0x6d: case 0xcd: case 0xed:  /* ora/and/eor/adc/cmp/sbc a16 */
             {
-                op_math( op, get_byte( get_word(cpu.pc + 1,cycles) ) );
+                op_math( op, get_byte( (fetch ? operand : get_word(pc+1,cycles)) ) );
                 break;
             }
             case 0x1d: case 0x3d: case 0x5d: case 0x7d: case 0xdd: case 0xfd: /* ora/and/eor/adc/cmp/sbc a16, x */
@@ -778,11 +832,18 @@ uint64_t MOS_6502::emulate( uint16_t maxcycles )
             case 0x0e: case 0x2e: case 0x4e: case 0x6e: { address = get_word(cpu.pc + 1,cycles); goto _rot_complete; }             /* asl/rol/lsr/ror a16 */
             case 0x1e: case 0x3e: case 0x5e: case 0x7e:                                                                       /* asl/rol/lsr/ror a16, x */
             {
-                address = cpu.x + get_word(cpu.pc + 1,cycles);
+                address=get_word(pc+1,cycles);
+                (void)get_byte((address&0xff00)|uint8_t(address+x));
+                address+=x;
+                tick(cycles,1);
 _rot_complete:
                 // NMOS read-modify-write first writes the old value (IRQ acknowledge).
                 val=get_byte(address);
-                if (!drive::running && address==0xd019 && banking::io()) set_byte(address,val,cycles);
+                if (op&8) {
+                    tick(cycles,1,1);
+                    set_byte(address,val,cycles);
+                    tick(cycles,1,1);
+                }
                 set_byte(address,op_rotate(op,val),cycles);
                 break;
             }
@@ -806,7 +867,10 @@ _branch:
                 // crosses a page. Preserve a late edge across emulate calls.
                 auto& chip=cia::chips[1];
                 bool sampled=chip.nmiReady();
+                bool timer=cia::chips[0].irqSampled();
                 tick(cycles,extra);
+                if (!drive::running && extra==1 && !timer && cia::chips[0].irqSampled())
+                    deferTimerIRQ=true;
                 if (!drive::running && extra==1 && !sampled && chip.nmiReady())
                     chip.deferNmi=true;
                 continue;
@@ -871,12 +935,12 @@ _st_complete:
             case 0x9a: { sp = x; break; } // txs no flags set
             case 0xa0: case 0xa2: case 0xa9: { address = cpu.pc + 1; goto _ld_complete; }                         /* ldy/ldx/lda #d8 */
             case 0xa1: { address = get_word_pagewrap(uint8_t(get_byte(cpu.pc+1)+cpu.x),cycles); goto _ld_complete; } /* lda (a8, x ) */
-            case 0xa4 : case 0xa5: case  0xa6: { address = get_byte( cpu.pc + 1 ); goto _ld0_complete; }          /* ldy/lda/ldx a8 */
-            case 0xac: case 0xad: case 0xae:{ address = get_word(cpu.pc + 1,cycles); goto _ld_complete; }              /* ldy/lda/ldx a16 */
+            case 0xa4 : case 0xa5: case  0xa6: { address = (fetch ? operand : get_byte(pc+1)); goto _ld0_complete; }          /* ldy/lda/ldx a8 */
+            case 0xac: case 0xad: case 0xae:{ address = (fetch ? operand : get_word(pc+1,cycles)); goto _ld_complete; }              /* ldy/lda/ldx a16 */
             case 0xb1: { address = indexed_read( get_word_pagewrap(get_byte(cpu.pc+1),cycles), cpu.y, cycles ); goto _ld_complete; }    /* lda (a8), y */
             case 0xb4: case 0xb5: { address = (uint8_t) ( get_byte( cpu.pc + 1 ) + cpu.x ); goto _ld0_complete; } /* ldy/lda a8, x */
             case 0xb6: { address = (uint8_t) ( get_byte( cpu.pc + 1 ) + cpu.y ); goto _ld0_complete; }            /* ldx a8, y */
-            case 0xb9 : case 0xbe: { address = indexed_read( get_word(cpu.pc + 1,cycles), cpu.y, cycles ); goto _ld_complete; }               /* lda/ldx a16, y */
+            case 0xb9 : case 0xbe: { address = indexed_read( (fetch ? operand : get_word(pc+1,cycles)), cpu.y, cycles ); goto _ld_complete; }               /* lda/ldx a16, y */
             case 0xbc: case 0xbd:                                                                                 /* ldy/lda a16, x */
             {
                 address = indexed_read( get_word(cpu.pc + 1,cycles), cpu.x, cycles );
