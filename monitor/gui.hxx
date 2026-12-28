@@ -1,5 +1,6 @@
 #include <SDL.h>
 #include <array>
+#include <memory>
 #include "tv.hxx"
 #include "keyboard.hxx"
 static bool directKeyboard=false;
@@ -50,16 +51,21 @@ static void raster(bool blink) {
 }
 
 static const char *exchangeDisk(const std::string& path) {
-    if (!drive::enabled()) return "Start the monitor with NTV64_1541=1 and a D64 to change disks.";
+    if (!drive::enabled()) return "Start the monitor with a G64 or with NTV64_1541=1 and a D64 to change disks.";
     if (drive::writing() || (drive::mechanism.r[0]&4))
         return "Wait for the drive motor to stop, then drop the disk again.";
     auto ext=std::filesystem::path(path).extension().string();
     for (char& c:ext) c=char(std::tolower((unsigned char)c));
-    if (ext!=".d64") return "Drop a 35-track D64 disk image.";
     std::ifstream file(path,std::ios::binary);
+    if (ext==".g64") {
+        if (!drive::insertG64(file)) return "Cannot mount this G64.";
+        disk=D64{};
+        return nullptr;
+    }
+    if (ext!=".d64") return "Drop a D64 or G64 disk image.";
     D64 next;
-    if (!next.mountFile(file,path) || !next.standard())
-        return "Cannot mount this 35-track D64 or its save copy.";
+    if (!next.mountFile(file,path))
+        return "Cannot mount this D64 or its save copy.";
     disk=std::move(next);
     drive::insert(disk.rawImage(),&disk);
     return nullptr;
@@ -261,7 +267,7 @@ int main(int argc,char **argv) {
     bool analog=filter && !strcmp(filter,"1");
     bool smoke=argc==2 && !strcmp(argv[1],"--smoke");
     if (argc>3 || (argc>=2 && !smoke && argv[1][0]=='-')) {
-        fprintf(stderr,"Usage: monitor [program.bas | program.prg | cartridge.crt | disk.d64 [name] | --smoke]\n");
+        fprintf(stderr,"Usage: monitor [program.bas | program.prg | cartridge.crt | disk.d64 [name] | disk.g64 | --smoke]\n");
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     vic::capture=true;
@@ -276,8 +282,12 @@ int main(int argc,char **argv) {
     float scale=std::min({1.f,area.w*.94f/tv::W,(area.h-60.f)/deck::fullHeight});
     auto w=SDL_CreateWindow("Commodore 64",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
         int(tv::W*scale),int(deck::fullHeight*scale),SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
+    std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(w,SDL_DestroyWindow);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"nearest");
     auto r=w ? SDL_CreateRenderer(w,-1,0) : nullptr;
+    // Destroy the renderer and its textures before the window on every
+    // return path, including failed initialization and headless tests.
+    std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(r,SDL_DestroyRenderer);
     auto t=r ? SDL_CreateTexture(r,SDL_PIXELFORMAT_RGB888,SDL_TEXTUREACCESS_STREAMING,width,height) : nullptr;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
     frame=r ? SDL_CreateTexture(r,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,tv::W,tv::H) : nullptr;

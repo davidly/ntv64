@@ -216,3 +216,8 @@ pass 15000000 interrupts/irqnmi/irqnmi-old.prg
 pass 7000000 interrupts/irqnoack/ackcia.prg
 pass 7000000 interrupts/irqnoack/ackcia2.prg
 pass 7000000 interrupts/irqnoack/ackcia3.prg
+pass 160000000 drive/scanner/scan35.g64
+pass 160000000 drive/scanner/scan40.g64
+pass 160000000 drive/scanner/scan42.g64
+pass 160000000 drive/rpm/rpm.g64
+pass 160000000 drive/skew/skew.g64

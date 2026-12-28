@@ -23,6 +23,11 @@ def disk(exe, name, drive=False):
         copy = tmp / source.name
         shutil.copyfile(source, copy)
         play(exe, name, tmp, drive=drive)
+        if drive and name in ('blackjack', 'briscola', 'motron', 'unigames',
+                              'raid', 'roguebot', 'termwalker'):
+            from drive import raw_image
+            copy.with_suffix('.g64').write_bytes(raw_image(copy.read_bytes()))
+            play(exe, name, tmp, drive=True)
         if name == 'mineshaftgap':
             play(exe, name, tmp, drive=True, restore=True)
         if source.read_bytes() != copy.read_bytes():
@@ -50,8 +55,9 @@ def main():
         for name in optional.split():
             if (games / (name + '.prg')).is_file():
                 play(exe, name)
-        for name in ('raid', 'mineshaftgap', 'termwalker', 'soilediron', 'brokenaltars',
-                     'comchinko', 'roguebot', 'trenchangle'):
+        for name in ('blackjack', 'briscola', 'unigames', 'motron', 'raid', 'mineshaftgap',
+                     'termwalker', 'soilediron', 'brokenaltars', 'comchinko', 'roguebot',
+                     'trenchangle'):
             if (games / (name + '.d64')).is_file():
                 disk(exe, name, drive=True)
         for name in ('stercore_xd', 'death_weapon', 'dead_test'):

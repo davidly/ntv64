@@ -453,7 +453,8 @@ static void reset() {
         audio.paceProgram=true;
 #endif
     }
-    if (drive::enabled()) drive::mount(disk.rawImage(),dos1541Rom,&disk);
+    if (drive::rawDisk) drive::powerOn(dos1541Rom);
+    else if (drive::enabled()) drive::mount(disk.rawImage(),dos1541Rom,&disk);
     keys.clear();
     waiting=stopRequested=false;
 }
@@ -575,6 +576,14 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
         fprintf(stderr,"A disk entry requires a .d64 image.\n");
         return false;
     }
+    if (ext==".g64") {
+        if (!drive::insertG64(file)) {
+            fprintf(stderr,"%s: invalid or unsupported G64 image\n",path);
+            return false;
+        }
+        drive::powerOn(dos1541Rom);
+        return true;
+    }
     if (ext==".crt") {
         if (!cart::load(file)) {
             fprintf(stderr,"%s: invalid or unsupported C64 cartridge\n",path);
@@ -592,10 +601,6 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
             }
             const char *mode=std::getenv("NTV64_1541");
             if (mode && !strcmp(mode,"1")) {
-                if (!disk.standard()) {
-                    fprintf(stderr,"1541 mode requires a 35-track D64.\n");
-                    return false;
-                }
                 drive::mount(disk.rawImage(),dos1541Rom,&disk);
             }
             if (!entry) return true;
@@ -641,7 +646,7 @@ static bool loadProgram(const char *path,const char *entry=nullptr) {
 #ifndef MONITOR
 int main(int argc,char **argv) {
     if (argc>3 || (argc>=2 && argv[1][0]=='-')) {
-        fprintf(stderr,"Usage: ntv64 [program.bas | program.prg | cartridge.crt | disk.d64 [name]]\n");
+        fprintf(stderr,"Usage: ntv64 [program.bas | program.prg | cartridge.crt | disk.d64 [name] | disk.g64]\n");
         return argc==2 && !strcmp(argv[1],"--help") ? 0 : 1;
     }
     SDL_SetMainReady();

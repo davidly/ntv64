@@ -55,6 +55,30 @@ static void serialTests() {
         assert(c.read(12)==0x96);
     }
 
+    // Clock timer A and timer B from the same external CNT pin.
+    // The eighth rising edge completes SDR and advances both counters.
+    for (bool original : {false,true}) {
+        cia::original=original;
+        cia::Chip c;
+        for (int low:{4,6}) {
+            c.write(low,20);
+            c.write(low+1,0);
+        }
+        c.write(14,33);
+        c.write(15,33);
+        c.write(13,0x8c);
+        for (int i=0;i<8;++i) {
+            c.serialInput(false,false);
+            c.advance(4);
+            c.serialInput(true,i&1);
+            c.advance(4);
+        }
+        c.alarmMatch();
+        assert(c.read(4)==12 && c.read(6)==12);
+        assert(c.read(12)==0x55 && c.irqSampled());
+        assert(c.read(13)==0x8c && !c.read(13));
+    }
+
     for (int tx : {0,1}) for (bool linked : {false,true}) {
         cia::serialCable=linked;
         auto& out=cia::chips[tx];

@@ -246,6 +246,7 @@ private:
         return 0;
     }
 public:
+    unsigned trackCount() const { return tracks; }
     bool standard() const { return tracks==35; }
     const uint8_t *rawImage() const { return image.data(); }
     bool mounted() const { return tracks!=0; }

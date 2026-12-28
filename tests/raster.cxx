@@ -801,21 +801,50 @@ static void demo() {
 
     // FNV-1a over the 320x200 active palette indices, in raster order.
     // Reference captures: VICE 3.9 x64sc, PAL 6569R3, no filters.
+    auto activeHash=[] {
+        uint64_t hash=14695981039346656037ULL;
+        for (int y=51;y<251;++y) for (int x=0;x<320;++x) {
+            hash^=vic::picture()[dot(y,x)]&15;
+            hash*=1099511628211ULL;
+        }
+        return hash;
+    };
     for (bool fli:{false,true}) {
         reset();
         assert(loadProgram(fli ? "games/fli.prg" : "games/vsp.prg"));
         for (int i=0;i<10;++i) frame();
         for (int i=0;i<8;++i) {
             frame();
-            uint64_t hash=14695981039346656037ULL;
-            for (int line=51;line<251;++line) for (int x=0;x<320;++x) {
-                hash^=vic::picture()[dot(line,x)]&15;
-                hash*=1099511628211ULL;
-            }
+            auto hash=activeHash();
             assert(hash==(fli ? 0x46e4edd0a73900d7ULL : 0x350d1cc7b59885d1ULL));
         }
     }
     puts("VSP and FLI passed: eight frames each matched the PAL reference");
+
+    FILE *manifest=fopen("games/rmw.txt","r");
+    assert(manifest);
+    char path[64];
+    unsigned long long expected;
+    int checked=0;
+    while (fscanf(manifest,"%63s %llx",path,&expected)==2) {
+        // These probes need no ROM services. Enter at $C000 with
+        // the KERNAL's VIC bank pins configured as outputs.
+        prepare();
+        memory[0xdd02]=3;
+        cpu.pc=0xc000;
+        std::ifstream prg(path,std::ios::binary);
+        assert(prg.get()==0 && prg.get()==0xc0);
+        prg.read(reinterpret_cast<char*>(memory+cpu.pc),4096);
+        assert(prg.gcount()==4096);
+        for (int n=0;n<12;++n) frame();
+        auto hash=activeHash();
+        if (hash!=expected) fprintf(stderr,"Frame mismatch in %s\n",path);
+        assert(hash==expected);
+        ++checked;
+    }
+    fclose(manifest);
+    assert(checked==112);
+    puts("D011 INC/DEC and sprite DMA passed 112 PAL captures");
 }
 
 static void lightPenTests() {

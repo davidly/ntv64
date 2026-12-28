@@ -2,7 +2,7 @@
 from pathlib import Path
 
 
-def build(name, shift=None):
+def build(name, shift=None, rmw=None, mask=0):
     """Use FLI when shift is None, otherwise delay the first fetch by shift columns."""
     code = bytearray.fromhex('78 a2 00 8e 15 d0 8e 1a d0 8e 20 d0')
 
@@ -43,13 +43,17 @@ def build(name, shift=None):
     branch(loop)
     emit('ad 00 dd 29 fc 09 02 8d 00 dd')  # VIC bank 1
     store(0x16,8)
+    if rmw is not None:
+        for i in range(8):
+            store(1+2*i,50)
     emit('4c 00 c2')
     code.extend(bytes(512-len(code)))
 
     # Lock onto a PAL line boundary with two raster reads 62 clocks apart.
     emit('2c 11 d0 10 fb')
     store(0x18,8)
-    store(0x11,0x3c if shift is not None else 0x3b)
+    initial = 0x3a if rmw == 0xee else 0x3c
+    store(0x11,initial if shift is not None else 0x3b)
     align = len(code)
     emit('ea ad 12 d0')
     delay(58)
@@ -65,7 +69,16 @@ def build(name, shift=None):
         code.extend([0x4c,wait&255,0xc2])
 
     # Arrive on line 50 after cycle 18.
-    if shift is not None:
+    if rmw is not None:
+        # Enabling sprites before alignment also matches Y on line 306
+        # and introduces unrelated stalls during the raster lock.
+        store(0x15,mask)
+        delay(63-18+14+shift-12)
+        code.extend([rmw,0x11,0xd0])
+        emit('4c 00 c3')
+        code.extend(bytes(768-len(code)))
+        store(0x15,0)
+    elif shift is not None:
         delay(63-18+14+shift-6)
         store(0x11,0x3b)
     else:

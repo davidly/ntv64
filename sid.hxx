@@ -128,8 +128,12 @@ public:
         while (cycles--) {
             bool rise[3];
             for (int i=0;i<3;++i) rise[i]=voice[i].step(reg+i*7);
+            // An oscillator being synchronized cannot propagate its own
+            // MSB transition to the following voice on the same clock.
+            bool sync[3];
+            for (int i=0;i<3;++i) sync[i]=(reg[i*7+4]&2) && rise[(i+2)%3];
             for (int i=0;i<3;++i)
-                if ((reg[i*7+4]&2) && rise[(i+2)%3]) voice[i].phase=0;
+                if (sync[i] && !sync[(i+2)%3]) voice[i].phase=0;
         }
     }
 

@@ -64,9 +64,13 @@ Late YSCROLL now has PAL VSP, FLI and line-crunch checks in tests/raster.cxx.
 Run python3 games/dma.py to regenerate the two PRGs locally. The x64sc
 comparison used ordinary stores on line 51, cycles 10–63 to start a fetch
 and 15 instruction timings around the line boundary to cancel one.
-Useful follow-ups include read-modify-write instructions on $D011 and
-sprite DMA overlapping a late fetch. Avoid assuming the ordinary-store
-bus nibble applies when a second write follows the first.
+The Python raster runner also generates 112 INC/DEC cases using
+games/dma.py. Reference hashes in tests/raster.py use x64sc 3.9 PAL
+6569R3 with filtering, double size and double scan disabled. Load the
+generated PRG at $C000 at the BASIC prompt, run from $C000, and compare
+the 320x200 palette indices at (32,35) after 3,500,000 emulated clocks.
+The corresponding ntv64 rectangle starts at (32,36). Keep sprite enable
+after alignment so line 306 cannot interfere with the raster lock.
 
 PAL demo checks
 ---------------

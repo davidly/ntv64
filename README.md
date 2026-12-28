@@ -135,7 +135,7 @@ PRG files through the standard KERNAL LOAD vector.
 
 ### Running a 1541 fast loader
 
-Set `NTV64_1541=1` to use the 1541 with a 35-track D64 on device 8. Both
+Set `NTV64_1541=1` to use the 1541 with a D64 on device 8. Both
 frontends can run a second 6502 with the 1541 DOS ROM. It exchanges IEC
 signals with CIA2 and reads GCR-encoded sectors through two 6522 VIAs.
 A named program still starts through the host shortcut. Its later
@@ -185,16 +185,39 @@ To try Terminal Walker, run
 Press F at the title, wait for the story screen, then press F again.
 Use W/A/S/D to move.
 
-The drive uses instruction-level synchronization and byte-level disk
-rotation. A compatibility adjustment lets the stock drive ROM tolerate
+### Reading G64 disks
+
+Open a version 0 G64 with `./ntv64 disk.g64` or `./monitor/monitor disk.g64`.
+Both automatically enable the 1541. Type `LOAD"$",8` and `LIST` for the
+directory or `LOAD"*",8,1` and `RUN` to start the first program. The D64
+entry-name shortcut is unavailable for G64. After typing RUN, press F9
+to enable joystick controls for games such as Raid and Termwalker. With the drive motor stopped,
+drop a G64 or D64 onto a monitor already running the 1541 to exchange disks.
+
+G64 images are read-only. The drive follows the recorded bits through
+the end of each track and back to its start, detects sync, and assembles bytes
+at arbitrary bit offsets. It accepts half-tracks and speed maps. The
+tests include a shifted directory and program, a custom track at 35.5
+and serial startup of seven games on temporary G64 images. The optional
+VICE suite checks 35-, 40- and 42-track scanning, speed and alignment.
+
+### Drive timing and limitations
+
+The drive uses instruction-level synchronization and byte-level D64 rotation. A compatibility adjustment lets the stock drive ROM tolerate
 C64 interrupts during the IEC attention handshake and end-of-information
 timing. Uploaded drive code keeps its normal timing.
 
-The drive accepts standard sector writes. When the write gate closes,
+Uploaded loaders can step out to tracks 40 or 42 on extended D64s.
+These images are write protected. The stock DOS still uses its standard
+35-track allocation map. Appended error bytes are accepted and ignored.
+The drive tests upload a small reader through the DOS command channel
+and verify raw GCR bytes on the last track of each geometry.
+
+The drive accepts standard sector writes on 35-track images. When the write gate closes,
 ntv64 decodes the GCR data, checks its checksum and publishes that sector
 to the save copy. A stale or failed host write switches the drive to
 write protection. A multi-sector save can be incomplete if interrupted.
-Formatting, custom track layouts, error tables and copy protection are
+Formatting, D64 custom layouts, error simulation and weak bits are
 unsupported. See the [1541 service manual](https://www.devili.iki.fi/Computers/Commodore/C1541/Service_Manual/Page_09.html)
 and [VICE drive memory mapping](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/drive/iec/memiec.c).
 
@@ -339,7 +362,8 @@ Other autostart mechanisms may still need a custom loader.
 Run `python tests/extras.py` to fetch and test all thirty games. The script
 downloads the original game files at pinned Git revisions,
 verifies their SHA-256 digests and caches them in `games/extras/`.
-The suite also runs Raid with the 1541 enabled and checks Mineshaft Gap
+The suite runs Black Jack, Briscola, The Uni Games, Motron and Raid
+with both the host loader and the 1541 ROM. It also checks Mineshaft Gap
 when its optional D64 is present. The latter test saves a bunker to a
 temporary disk copy and checks its map in a new process. To fetch the thirty games separately, use `python3 games/get-extras.py`.
 
@@ -699,9 +723,9 @@ python3 tests/vice.py ../VICE-testprogs --survey --model games/extras/gen.crt
 ```
 
 Only the test build intercepts writes to `$D7FF`. The default run requires
-all 216 regression cases to pass. The optional `--survey` flag includes
+all 221 regression cases to pass. The optional `--survey` flag includes
 any cases marked open in the manifest. Currently both runs cover the same
-216 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
+221 cases. A timeout, missing file, crash or regression fails either run. The optional `--model` test submits an empty prompt, waits for
 completion and verifies the screen text against a stored digest.
 
 | PAL diagnostics | Passed | Open |
@@ -714,7 +738,8 @@ completion and verifies the screen text against a stored digest.
 | VIC-II | 28 | 0 |
 | General banking and Lorenz tests | 67 | 0 |
 | Interrupts | 12 | 0 |
-| **Total** | **216** | **0** |
+| 1541 G64 scans, speed and track alignment | 5 | 0 |
+| **Total** | **221** | **0** |
 
 [tests/vice.txt](tests/vice.txt) lists the selected cases and their cycle
 budgets. The runner uses original CIA timing and defaults to the PAL 6569.
@@ -799,7 +824,7 @@ the monitor window, then click the drive A icon at upper right once to
 refresh the directory. Press Space twice quickly over the application
 icon to open it. Toggle F12 for typing and back again for pointer control.
 
-Disk changes require an idle emulated 1541 and a standard 35-track D64.
+Disk changes require an idle emulated 1541 and a 35-, 40- or 42-track D64.
 They preserve the running drive program. Writes use the disk's adjacent
 `.saves.d64` copy. When I/O is visible, the unpopulated expansion ports
 at $DE00–$DFFF sample VIC-II phase-one fetches and ignore writes.
@@ -1051,6 +1076,12 @@ at a time and reset to exit.
 ./monitor/monitor games/vsp.prg
 ./monitor/monitor games/fli.prg
 ```
+
+The Python raster tests also generate 112 temporary programs that use
+INC or DEC on $D011. They vary the instruction timing and enable zero,
+one, two or eight sprites to test overlapping DMA. Each test compares
+the active screen with a stored hash from VICE 3.9 x64sc on PAL 6569R3.
+These checks run in `python3 tests/regress.py` without installing VICE.
 
 In the **VSP** probe, a write to $D011 on cycle 22 of line 51 starts
 screen fetches eight cells late. Look for the black gap at the top left.

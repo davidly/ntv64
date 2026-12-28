@@ -80,6 +80,30 @@ int main(int argc,char **argv) {
     // A rejected write must leave the emulated platter and host file alone.
     auto writable=session(),older=session();
     drive::mount(writable.rawImage(),dos1541Rom,&writable);
+    // A disk exchange keeps the head position and uploaded RAM.
+    // Beyond the replacement disk, reads must not expose old sectors.
+    auto extendedPath=path.parent_path()/"extended.d64";
+    std::filesystem::copy_file(path,extendedPath);
+    std::filesystem::resize_file(extendedPath,802*256);
+    std::ifstream input(extendedPath,std::ios::binary);
+    D64 extended;
+    assert(extended.mount(input));
+    drive::insert(extended.rawImage(),&extended);
+    assert(!drive::medium && drive::tracks[42].size()==6250);
+    drive::ram[0x500]=77;
+    for (int i=1;i<=48;++i) drive::write(0x1c00,4|(i&3));
+    assert(drive::halftrack==84);
+    drive::write(0x1c00,0);
+    drive::insert(writable.rawImage(),&writable);
+    assert(drive::medium && drive::halftrack==84 && drive::ram[0x500]==77);
+    drive::write(0x1c00,4);
+    drive::advance(32);
+    assert(!drive::sync && drive::byte==0x55 && drive::tracks[42].empty());
+    for (int i=48;i>0;--i) drive::write(0x1c00,4|((i-1)&3));
+    drive::advance(32);
+    assert(drive::halftrack==36 && drive::sync);
+    puts("1541 extended-to-standard disk exchange passed");
+    drive::mount(writable.rawImage(),dos1541Rom,&writable);
     auto originalTrack=drive::tracks[18];
     drive::writeHead=36;
     drive::writeStart=21;

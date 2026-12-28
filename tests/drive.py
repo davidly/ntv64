@@ -31,8 +31,143 @@ def run(disk, drive, commands):
     return p.stdout
 
 
+def read_outer_track(track, raw=False):
+    """Run a custom GCR reader in drive RAM via the CBM DOS command channel."""
+    # $0500. Enable byte-ready on SO, then step out from the directory
+    # at track 18. Select 32 clocks/byte. All sectors carry the same tag.
+    payload = bytes([0x78, 0xa9, 0xee, 0x8d, 0x0c, 0x1c, 0xa2, int(2*(track-18))])
+    payload += bytes.fromhex(
+        'ad 00 1c 18 69 01 29 03 09 04 8d 00 1c ca d0 f0 '  # step motor
+        '2c 00 1c 30 fb 2c 00 1c 10 fb a2 00 '              # wait for sync to end
+        'ad 01 1c 9d 00 06 e8 e0 05 f0 05 b8 50 fe d0 f0 '  # five bytes to $0600
+        'ad 00 06 c9 55 d0 dd 58 60')                       # skip sector headers
+    if raw:
+        # Raw sync drops at the first zero bit. Wait for the rest of that byte.
+        payload = payload.replace(bytes.fromhex('10 fb a2'), bytes.fromhex('10 fb b8 50 fe a2'))
+        payload = payload.replace(bytes.fromhex('d0 dd'), bytes.fromhex('d0 da'))
+    lines = ['open15,8,15']
+    for offset in range(0, len(payload), 20):
+        chunk = payload[offset:offset+20]
+        lines += [f'a$="m-w"+chr$({offset})+chr$(5)+chr$({len(chunk)})',
+                  f'fori=1to{len(chunk)}:readv:a$=a$+chr$(v):next:print#15,a$',
+                  'data '+','.join(map(str, chunk))]
+    lines += ['print#15,"m-e"chr$(0)chr$(5)', 'print#15,"m-r"chr$(0)chr$(6)chr$(5)',
+              'fori=1to5:get#15,a$:print asc(a$+chr$(0)):next', 'close15']
+    return ''.join(f'{i} {line}\n' for i, line in enumerate(lines, 1)) + 'run\n'
+
+
+def raw_image(image):
+    """Encode standard sectors independently, then rotate by three bits."""
+    import struct
+    from functools import reduce
+    from operator import xor
+    codes = [10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21]
+
+    def encode(block):
+        bits = ''.join(f'{codes[int(c,16)]:05b}' for c in block.hex())
+        return b'\xff'*5 + int(bits, 2).to_bytes(len(bits)//8, 'big')
+
+    result = bytearray(b'GCR-1541' + struct.pack('<BBH', 0, 84, 7928) + bytes(84*8))
+
+    def add(index, data, speed):
+        struct.pack_into('<I', result, 12+4*index, len(result))
+        result.extend(struct.pack('<H', len(data)) + data)
+        struct.pack_into('<I', result, 12+4*(84+index), speed)
+
+    pos = 0
+    id1, id2 = image[357*256+162:357*256+164]
+    for t in range(1, 36):
+        zone = sum(t <= n for n in (17, 24, 30))
+        track = bytearray()
+        for s in range((17, 18, 19, 21)[zone]):
+            block = image[pos:pos+256]
+            pos += 256
+            track += encode(bytes([8, t^s^id1^id2, s, t, id2, id1, 15, 15])) + b'\x55'*9
+            track += encode(b'\x07'+block+bytes([reduce(xor, block), 0, 0])) + b'\x55'*8
+        track = track.ljust((6250, 6666, 7142, 7692)[zone], b'\x55')
+        rotated = bytes(((a<<3)&255) | (b>>5) for a,b in zip(track, track[1:]+track[:1]))
+        add(2*t-2, rotated, zone)
+    # Track 35.5 has no sector headers. Its sync straddles the index.
+    add(69, bytes.fromhex('ff ff 55 e4 97 e9 d2') + b'\x55'*6239 + b'\xff'*3, len(result)+2+6249)
+    result.extend(bytes(1563))
+    return result
+
+
+def raw_tests(folder):
+    source = folder / 'source.d64'
+    source.write_bytes(blank_disk())
+    run(source, 0, '10 print 12345\nsave "probe",8\n')
+    image = raw_image(source.with_suffix('.saves.d64').read_bytes())
+    disk = folder / 'raw.G64'
+    disk.write_bytes(image)
+    listing = run(disk, 0, 'load "$",8\nlist\n')
+    assert '"PROBE"' in listing and '663 BLOCKS FREE.' in listing, listing
+    assert '12345' in run(disk, 0, 'load "probe",8\nrun\n').split()
+    result = run(disk, 1, read_outer_track(35.5, raw=True))
+    raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
+    assert raw == bytes.fromhex('55 e4 97 e9 d2'), result
+    status = run(disk, 1, '10 print 5\nsave "a",8\nnew\n10 open15,8,15\n'
+                 '20 input#15,e,e$,t,s:print e;e$\n30 close15\nrun\n')
+    assert '26 WRITE PROTECT ON' in status and disk.read_bytes() == image, status
+    for bad in (image[:11], image[:-1], image[:12]+b'\xff'*4+image[16:]):
+        disk.write_bytes(bad)
+        p = subprocess.run([exe, disk], input=b'', capture_output=True, timeout=10)
+        assert p.returncode and b'invalid or unsupported G64' in p.stderr, p.stderr
+    print('G64 shifted sectors, half-track, write protection and malformed images passed')
+
+
+def geometry_tests(folder):
+    # First GCR group encodes the data marker $07, track, $5a and $42.
+    expected = {35: '55 e5 37 e9 d2', 40: '55 e4 97 e9 d2', 42: '55 e5 a7 e9 d2'}
+    for track, group in expected.items():
+        for errors in (False, True):
+            image = blank_disk() + bytes((track-35)*17*256)
+            for offset in range(len(image)-17*256, len(image), 256):
+                image[offset:offset+3] = bytes([track, 0x5a, 0x42])
+            if errors:
+                image.extend(bytes([1])*(len(image)//256))
+            disk = folder / f'outer{track}-{errors}.d64'
+            disk.write_bytes(image)
+            result = run(disk, 1, read_outer_track(track))
+            raw = bytes(int(x) for x in result.splitlines() if x.strip().isdigit())
+            assert raw == bytes.fromhex(group), (track, errors, raw, result)
+            if track > 35:
+                assert '664 BLOCKS FREE.' in run(disk, 1, 'load "$",8\nlist\n')
+                status = run(disk, 1, '10 print 5\nsave "a",8\nnew\n10 open15,8,15\n'
+                             '20 input#15,e,e$,t,s:print e;e$\n30 close15\nrun\n')
+                assert '26 WRITE PROTECT ON' in status, status
+            assert disk.read_bytes() == image and not disk.with_suffix('.saves.d64').exists()
+    print('1541 uploaded GCR reader passed on tracks 35, 40 and 42 with and without error bytes')
+
+
+def directory_tests(folder):
+    original = blank_disk()
+    for writer in (0, 1):
+        disk = folder / f'chain{writer}.d64'
+        disk.write_bytes(original)
+        # The ninth file needs a second directory sector. Keep the
+        # last file there while deleting all entries in the first.
+        run(disk, writer, ''.join(f'10print {i}\nsave "test{i}",8\n' for i in range(10)))
+        listing = run(disk, 1-writer, 'load "$",8\nlist\n')
+        assert listing.count('"TEST') == 10 and '654 BLOCKS FREE.' in listing, listing
+        status = run(disk, 1, '10 open15,8,15\n20 print#15,"r:new=test9"\n'
+                     '30 input#15,e,e$,t,s:print e;e$\n40 print#15,"s:test?"\n'
+                     '50 input#15,e,e$,t,s:print e;e$;t\n60 close15\nrun\n')
+        assert '0 OK' in status and '1 FILES SCRATCHED 9' in status, status
+        listing = run(disk, 0, 'load "$",8\nlist\n')
+        assert '663 BLOCKS FREE.' in listing and '"TEST' not in listing, listing
+        assert '9' in run(disk, 0, 'load "new",8\nrun\n').split()
+        run(disk, 0, '10print 9876\nsave "@0:new",8\n')
+        assert '9876' in run(disk, 1, 'load "new",8\nrun\n').split()
+        assert disk.read_bytes() == original
+    print('Chained directories, rename, wildcard scratch and replacement passed')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
+        raw_tests(Path(tmp))
+        geometry_tests(Path(tmp))
+        directory_tests(Path(tmp))
         original = blank_disk()
         for writer in (0, 1):
             disk = Path(tmp) / f'drive{writer}.d64'
@@ -52,4 +187,18 @@ if __name__ == '__main__':
             result = run(disk, writer, 'load "probe",8\nrun\n')
             assert '63' in result.split(), result
             assert disk.read_bytes() == original
+            # A D64 sector has 254 payload bytes. Four tokenized REMs,
+            # one PRINT, the load address and final link total 254 bytes.
+            for delta in (-1, 0, 1):
+                edge = Path(tmp) / f'edge{writer}_{delta}.d64'
+                edge.write_bytes(original)
+                lines = ''.join(f'{n}rem' + 'A'*(54 + (delta if n == 1 else 0)) + '\n'
+                                for n in range(1, 5))
+                run(edge, writer, lines + '5print1234\nsave "edge",8\n')
+                data = edge.with_suffix('.saves.d64').read_bytes()
+                entry = 17*21*256 + 258
+                assert int.from_bytes(data[entry+28:entry+30], 'little') == (2 if delta > 0 else 1)
+                loaded = run(edge, 1-writer, 'load "edge",8\nrun\n')
+                assert '1234' in loaded.split() and edge.read_bytes() == original
+    print('Cross-backend saves passed at 253, 254 and 255 bytes')
     print('Host and 1541 ROM passed: save, directory, load, replace and reload on temporary disks')

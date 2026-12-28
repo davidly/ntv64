@@ -20,6 +20,7 @@ int main(int argc,char **argv) {
     vic::capture=true;
     reset();
     if (!loadProgram(argv[1])) return 2;
+    if (drive::rawDisk) typeText("LOAD\"*\",8,1\nRUN\n");
     audio.paceProgram=false;
     bool model=!strcmp(argv[2],"model");
     unsigned budget=model ? 1800000000u : unsigned(std::strtoul(argv[2],nullptr,10));

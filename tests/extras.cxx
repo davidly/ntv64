@@ -415,6 +415,12 @@ static bool hasText(const std::string& text) {
 
 static void cards(bool blackjack) {
     advanceFrames(750);
+    if (!blackjack && drive::enabled()) {
+        // The three serial LOADs can outlast the host loader's schedule.
+        while (frameCount<3500 && !hasText("PLAY BRISCOLA")) advanceFrames(25);
+        check(hasText("PLAY BRISCOLA"),"Briscola title after serial LOAD");
+        advanceFrames(80);
+    }
     check(memory[44]==16,"loader relocated BASIC to $1001");
     if (blackjack) {
         typeText("G");
@@ -483,13 +489,14 @@ static void ronino() {
 }
 
 static void unigames() {
-    advanceFrames(450);
+    int offset=drive::enabled() ? 100 : 0;
+    advanceFrames(450+offset);
     check(memory[0xd015]==128,"splash sprite");
     for (int t:{500,800,980,1200,1450,1600,1800}) {
-        advanceFrames(t-frameCount);
+        advanceFrames(t+offset-frameCount);
         press(t==800 ? SDLK_SPACE : SDLK_f);
     }
-    advanceFrames(2000-frameCount);
+    advanceFrames(2000+offset-frameCount);
     check(memory[0xd015]==255 && memory[0xd001]==97 && memory[0xd009]==201 &&
           hasText("SPEED:"),"split screen runners");
     puts("Uni Games passed");
@@ -846,7 +853,17 @@ int main(int argc,char **argv) {
     const char *entry=game=="laserinvaders" ? "LASERINVADERS" :
                       (game=="TinyBubbles" || game=="hearts" || argc==3) ? "*" : nullptr;
     auto path=std::string(argc==3 ? argv[2] : "games/extras")+"/"+game+(entry ? ".d64" : ".prg");
-    check(loadProgram(path.c_str(),entry),"load");
+    auto rawPath=std::filesystem::path(path).replace_extension(".g64");
+    if (argc==3 && std::filesystem::exists(rawPath)) {
+        printf("Serial boot from %s\n",rawPath.string().c_str());
+        check(loadProgram(rawPath.string().c_str()),"mount G64");
+        typeText("LOAD\"*\",8,1\n");
+        while (!waiting && vic::frames<10000) runSlice();
+        check(waiting,"serial boot");
+        typeText("RUN\n");
+        if (game=="raid" || game=="roguebot" || game=="termwalker" || game=="unigames")
+            press(SDLK_F9,1);
+    } else check(loadProgram(path.c_str(),entry),"load");
     audio.paceProgram=false;
     if (game=="mm") multiMan();
     else if (game=="pong") pong();

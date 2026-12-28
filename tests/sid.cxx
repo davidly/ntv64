@@ -90,6 +90,24 @@ int main() {
             assert(ring.oscillator3()+triangle.oscillator3()==255);
         }
     }
+    // VICE 3.9 reSID 6581. Start the voices six clocks apart.
+    // Voice 2 crosses on its clock 250 ($8313) or 251 ($8311).
+    for (int frequency:{0x8313,0x8311}) for (bool linked:{false,true}) {
+        Mos6581 chain;
+        chain.write(1,128);
+        chain.write(7,frequency&255);
+        chain.write(8,frequency>>8);
+        chain.write(15,32);
+        chain.write(11,8);
+        chain.write(18,8);
+        chain.write(4,0x20);
+        chain.advance(6);
+        chain.write(11,linked ? 0x22 : 0x20);
+        chain.advance(6);
+        chain.write(18,0x22);
+        chain.advance(278);
+        assert(chain.oscillator3()==(linked ? 0x22 : 4));
+    }
     assert(energy(0,64)==0);
     assert(energy(16,200)>10*energy(16,8));
     assert(energy(64,8)>10*energy(64,200));

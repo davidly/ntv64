@@ -183,7 +183,9 @@ static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
             uint8_t outputs=memory[a]&memory[0xdd02];
             uint8_t inputs=~memory[0xdd02];
             if (drive::enabled()) {
-                drive::catchUp();
+                // Sample IEC inputs at the start of the CIA read cycle.
+                // Leave one host clock in the shared time balance.
+                drive::catchUp(1000000);
                 auto lines=drive::lines();
                 return outputs | (inputs & ~(lines&1 ? 128:0) & ~(lines&4 ? 64:0));
             }
