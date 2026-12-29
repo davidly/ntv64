@@ -14,7 +14,8 @@ for app in ['ntv64', 'monitor/monitor']:
             try:
                 if app!='ntv64':
                     # Let the program finish and return to the monitor's READY prompt.
-                    time.sleep(4)
+                    # Startup delays shorten the recording. The last click is at 3.2 s.
+                    time.sleep(6)
                     assert process.poll() is None, 'monitor terminated early'
                     process.terminate()
                 text = process.communicate(timeout=8)[0]
