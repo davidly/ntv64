@@ -38,9 +38,9 @@ The build checks their hashes offline and embeds them in both local
 executables. Keep those executables and `roms.hxx` private unless you
 have permission to redistribute the firmware. See [Build and test](#build-and-test).
 
-The emulator source uses [CC0](LICENSE), following the ntvao core.
-The third-party games and firmware discussed below are outside that
-dedication. Upstream game notices in `games/` are retained for reference.
+The ntv64 emulator source is available under the [MIT License](LICENSE).
+Third-party games and firmware retain their own terms.
+Upstream game notices in `games/` are retained for reference.
 Only obtain and use external files you have permission to use.
 The optional game tests and download scripts are separate from CI.
 
