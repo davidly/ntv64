@@ -14,7 +14,7 @@ main()
     for (h = 199; h >= 9; --h) {
         for (i = h; i >= 1; --i) {
             q = x / i;
-            a[i+1] = x - q*i;
+            a[i+1] = x % i;
             x = 10*a[i] + q;
         }
         if (h == 199) {

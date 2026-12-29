@@ -1154,14 +1154,15 @@ keyboard buffer. Compilation and linking use the emulated 1541.
 A fresh emulator process loads the resulting PRG by name and checks
 its printed output. Hello World runs first. The remaining programs
 check 1,899 odd primes, 192 digits of e, and three draws (555) with
-6,493 tic-tac-toe search nodes.
+6,493 tic-tac-toe search nodes. The C search uses a function pointer
+to check only the winning lines through the last move.
 
 | Program | Approx. compile and link cycles | C run cycles | BASIC run cycles | C speedup |
 |---|---:|---:|---:|---:|
 | Hello World | 45,205,655 | 25,815 | | |
 | Sieve | 180,774,613 | 5,371,521 | 105,568,509 | 19.65× |
-| e | 78,745,860 | 39,558,231 | 484,936,199 | 12.26× |
-| Tic-tac-toe | 141,729,725 | 28,052,131 | 2,121,951,509 | 75.64× |
+| e | 78,233,789 | 34,044,215 | 484,936,199 | 14.24× |
+| Tic-tac-toe | 232,685,089 | 15,282,851 | 2,121,951,509 | 138.85× |
 
 These are emulated PAL clocks with cc64 1.0rc2 on macOS and Linux.
 Compilation timing starts with command entry and polls for completion
