@@ -227,8 +227,9 @@ diagnostic and booting directly to BASIC. Standard builds do not claim GPIO.
 - The console displays plain text. Use the monitor for graphics, direct keyboard
   scanning and games that depend on raster timing.
 - PAL and 65-cycle NTSC are supported. The older 64-cycle NTSC VIC-II is not.
-- SID filter response and combined waveforms are approximations. Volume-register
-  sample playback is unsupported.
+- SID filter response and combined waveforms are approximations. Writes to
+  `$D418` support [4-bit sample playback](docs/sound.md) and can cause audible
+  clicks when the volume changes abruptly.
 - Some custom loaders need 1541 mode. Persistent custom disk layouts and weak
   bits are unsupported. Keep backups of disks with important saves.
 - Cartridge flash programming and persistent cartridge saves are unsupported.

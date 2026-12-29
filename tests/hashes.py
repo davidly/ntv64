@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-from support import add_jobs, build, root, script, workers, workspace
+from support import add_jobs, build, root, script, windows, workers, workspace
 
 fields = ('video', 'memory', 'sound', 'state', 'frames', 'clocks')
 # Settings on the host must not alter the machine under test.
@@ -69,8 +69,11 @@ def main():
     results, speeds, failures = {}, [], []
     script('build-roms.py')
     with workspace() as tmp:
+        # Fused multiply-add changes SID filter rounding and the sound hashes.
+        # MSVC already uses precise floating-point semantics by default.
+        flags = () if windows else ('-ffp-contract=off',)
         exe = build(tmp, 'hashes', 'tests/hashes.cxx', 'mos6502.cxx',
-                    defines=('NDEBUG', 'MONITOR', 'TEST_ENDURANCE'), sdl=True)
+                    defines=('NDEBUG', 'MONITOR', 'TEST_ENDURANCE'), sdl=True, flags=flags)
 
         def play(path, digest, mode, env):
             label = f'{path.name} {mode}'
