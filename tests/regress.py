@@ -59,6 +59,7 @@ def main():
             submit(script, 'tests/extras.py', '--jobs', str(args.jobs - slots), timeout=None)
             for name in scenarios:
                 submit(script, f'tests/{name}.py', timeout=None)
+        script('tests/hashes.py', *options, timeout=None)
 
     if args.opcodes or args.cache or args.all:
         cache = [args.cache.resolve()] if args.cache else []

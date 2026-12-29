@@ -123,8 +123,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'invalid D64' in run(path, fail=True)
     damaged = bytearray(original)
     damaged[directory:directory+2] = bytes([18, 1])
-    path.write_bytes(damaged)
-    assert 'invalid D64' in run(path, fail=True)
+    # Data sides and protected disks need not have a CBM directory. Mount
+    # them, list the entries before the damage and refuse host saves.
+    for link in (bytes([18, 1]), bytes([18, 200]), bytes([7, 3])):
+        damaged[directory:directory+2] = link
+        path.write_bytes(damaged)
+        text = run(path, commands='10 a=1\nsave "new",8\nload "$",8\nlist\n')
+        assert 'ROCKET' in text and 'DEVICE NOT PRESENT' in text, text
+        assert not path.with_suffix('.saves.d64').exists()
+    # A PRG aimed at $D800 reaches color RAM, as with the KERNAL's stores.
+    colors = bytearray(original)
+    track, sector = colors[directory+3:directory+5]
+    assert track <= 17
+    offset = ((track-1)*21+sector)*256
+    colors[offset:offset+6] = bytes([0, 5, 0, 0xd8, 0x25, 0x07])
+    path.write_bytes(colors)
+    text = run(path, commands='1 if a=0 then a=1:load "scroll",8,1\n'
+               '2 print "c"peek(55296)and15;peek(55297)and15;peek(54297)\nrun\n')
+    assert 'C 5  7  255' in text, text  # POTX floats high without paddles
     damaged = bytearray(original)
     for link in (bytes([42, 0]), bytes([1, 0]), bytes([0, 0])):
         damaged[directory+3:directory+5] = bytes([1, 0])

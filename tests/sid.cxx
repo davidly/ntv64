@@ -18,7 +18,7 @@ static double energy(int mode,int cutoff,int resonance=0,int route=4,bool fundam
     sid.write(22,cutoff);
     sid.write(23,(resonance<<4)|route);
     sid.write(24,mode|15);
-    advance(sid,2400);
+    advance(sid,9600); // the volume step itself is audible and must decay
     double sum=0, real=0, imag=0;
     const double step=2*3.141592653589793*Mos6581::clockHz/(2048.*Mos6581::sampleHz);
     for (int i=0;i<4800;++i) {
@@ -368,5 +368,33 @@ int main() {
         assert(std::isfinite(gain) && gain>prior);
         prior=gain;
     }
-    puts("SID passed: ADSR, sync, ring modulation and filter routing");
+    // Volume writes alone play samples, with no voice or filter active.
+    // Each level must be distinct and evenly spaced once DC is blocked.
+    double prior4=0;
+    for (int level=1;level<16;++level) {
+        Mos6581 digi;
+        digi.write(24,level);
+        double step=digi.sample();
+        assert(step>prior4 && std::abs(step/level-digi.sample()/double(level))<5);
+        if (level>1) assert(std::abs(step/level-prior4/(level-1))<2);
+        prior4=step;
+    }
+    // A 1 kHz square played through the register keeps its pitch and
+    // stays centered. Holding the volume returns the output to silence.
+    Mos6581 square;
+    int crossings=0,low=0,high=0,previous=0;
+    for (int i=0;i<19200;++i) {
+        if (i%24==0) square.write(24,i/24&1 ? 15 : 0);
+        int value=square.sample();
+        if (i<9600) continue;
+        crossings+=previous<0 && value>=0;
+        previous=value;
+        low=std::min(low,value);
+        high=std::max(high,value);
+    }
+    assert(std::abs(crossings-200)<=1 && high>8000 && low<-8000);
+    assert(std::abs(high+low)<high/10);
+    for (int i=0;i<9600;++i) square.sample();
+    assert(square.sample()==0);
+    puts("SID passed: ADSR, sync, ring modulation, filter routing and volume samples");
 }

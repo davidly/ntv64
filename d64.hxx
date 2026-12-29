@@ -20,6 +20,7 @@ class D64 {
     std::vector<Entry> entries;
     std::array<unsigned,44> start{};
     unsigned tracks=0;
+    bool intact=false; // the directory chain ends normally on track 18
 
     const uint8_t *block(unsigned t,unsigned s) const {
         if (!t || t>tracks || s>=start[t+1]-start[t]) return nullptr;
@@ -74,7 +75,7 @@ class D64 {
     // Stage all changes on a private copy. Reject inconsistent chains
     // rather than allocating a sector referenced by another directory entry.
     int put(std::string filename,const Bytes& data,unsigned type,bool scratch) {
-        if (tracks!=35 || data.size()>664*254) return 5;
+        if (tracks!=35 || !intact || data.size()>664*254) return 5;
         bool replace=!scratch && !filename.empty() && filename[0]=='@';
         if (replace) filename.erase(0,1);
         if (!scratch && filename.substr(0,2)=="0:") filename.erase(0,2);
@@ -259,6 +260,7 @@ private:
         if (ec) return 5;
         image.swap(updated.image);
         entries.swap(updated.entries);
+        intact=updated.intact;
         hasSave=true;
         return 0;
     }
@@ -283,11 +285,13 @@ public:
         for (unsigned t:{35,40,42})
             if (image.size()==256*start[t+1] || image.size()==257*start[t+1]) tracks=t;
         if (!tracks) return false;
-        // Directory sectors occupy track 18, starting at 18/1.
+        // Directory sectors occupy track 18, starting at 18/1. Data sides
+        // and protected disks often have a looping or foreign directory.
+        // List what precedes the damage. Only host saves need a valid chain.
         bool seen[19]{};
         unsigned t=18,s=1;
         while (t) {
-            if (t!=18 || !s || s>=19 || seen[s]) { tracks=0; return false; }
+            if (t!=18 || !s || s>=19 || seen[s]) return true;
             seen[s]=true;
             auto p=block(t,s);
             for (unsigned i=2;i<256;i+=32) {
@@ -296,6 +300,7 @@ public:
             }
             t=p[0]; s=p[1];
         }
+        intact=true;
         return true;
     }
     // KERNAL error number, zero on success.

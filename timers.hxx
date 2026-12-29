@@ -107,11 +107,16 @@ struct Chip {
         if (!cycles) return;
         deferNmi=false;
         icrBit7Clocks=icrBit7Clocks>cycles ? icrBit7Clocks-cycles : 0;
-        // Skip quiet clocks when B is idle and A cannot reach zero.
-        if (!serialOutput() && !cntEdge && !serialDelay && !b.stages && !b.load && !(b.control&1) && !a.load &&
-            ((!a.stages && !(a.control&1)) ||
-             (a.stages==3 && (a.control&33)==1 && a.count>cycles))) {
+        // Skip quiet clocks when neither timer can reach zero. With A
+        // quiet, a timer B that counts A's underflows is idle as well.
+        auto quiet=[&](const Timer& t,bool idle,bool phi2) {
+            return !t.load && ((!t.stages && idle) || (t.stages==3 && phi2 && t.count>cycles));
+        };
+        if (!serialOutput() && !cntEdge && !serialDelay &&
+            quiet(a,!(a.control&1),(a.control&33)==1) &&
+            quiet(b,!(b.control&1) || (b.control&64),(b.control&0x61)==1)) {
             if (a.stages) a.count-=cycles;
+            if (b.stages) b.count-=cycles;
             delay=delay>cycles ? delay-cycles : 0;
             ackClocks=ackClocks>cycles ? ackClocks-cycles : 0;
             a.pulse=b.pulse=false;

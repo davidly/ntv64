@@ -90,9 +90,9 @@ static bool redraw=true;
 // The VIC still completes every raster and collision check. Only skip
 // presentation when the image and all visible controls are unchanged.
 // Return 1 for a new presentation, 0 for a repeat and -1 on SDL failure.
-static int present(SDL_Renderer *r,SDL_Texture *t,bool analog) {
+static int present(SDL_Renderer *r,SDL_Texture *t,bool analog,bool fresh=true) {
     static decltype(pixels) previous;
-    bool changed=redraw || pixels!=previous;
+    bool changed=redraw || (fresh && pixels!=previous);
     if (!changed && (!tv::visible || deck::state()==deck::previous)) return 0;
     if (changed) {
         previous=pixels;
@@ -450,8 +450,15 @@ int main(int argc,char **argv) {
         }
         unsigned now=SDL_GetTicks();
         if (int(now-next)>=0) {
-            raster((now/400)%2==0);
-            if (present(r,t,analog)<0) {
+            // A PAL frame outlasts this interval. Convert each picture once,
+            // except at READY where the live screen is drawn from RAM.
+            static auto shown=vic::frames;
+            static bool live=true;
+            bool fresh=redraw || waiting || live || !vic::frames || shown!=vic::frames;
+            if (fresh) raster((now/400)%2==0);
+            shown=vic::frames;
+            live=waiting;
+            if (present(r,t,analog,fresh)<0) {
                 fprintf(stderr,"%s\n",SDL_GetError()); return 1;
             }
 #ifdef TEST_SNAKE

@@ -40,6 +40,43 @@ static void clockTests() {
     }
 }
 
+// Skipping quiet clocks must match stepping one at a time, including
+// both timers running, cascades, one-shot stops and pending interrupts.
+static void batchTests() {
+    bool saved=cia::original;
+    unsigned seed=1;
+    auto random=[&](unsigned n) { seed=seed*1664525u+1013904223u; return (seed>>16)%n; };
+    for (bool original:{false,true}) {
+        cia::original=original;
+        cia::Chip fast,slow;
+        for (int i=0;i<200000;++i) {
+            static constexpr uint8_t regs[]={4,5,6,7,13,14,15};
+            if (!random(3)) {
+                unsigned reg=regs[random(7)];
+                uint8_t value=uint8_t(random(256));
+                if (reg==14) value&=0x19;
+                if (reg==15) value&=0x79;
+                if (reg==5 || reg==7) value&=1;
+                fast.write(reg,value);
+                slow.write(reg,value);
+            }
+            unsigned n=random(random(8) ? 9 : 400);
+            fast.advance(n);
+            for (unsigned j=0;j<n;++j) slow.advance(1);
+            for (int t=0;t<2;++t) {
+                assert(fast.timers[t].count==slow.timers[t].count);
+                assert(fast.timers[t].stages==slow.timers[t].stages);
+                assert(fast.timers[t].toggle==slow.timers[t].toggle);
+                if (n) assert(fast.timers[t].pulse==slow.timers[t].pulse);
+            }
+            assert(fast.flags==slow.flags && fast.asserted==slow.asserted);
+            assert(fast.irqSampled()==slow.irqSampled());
+            if (!random(20)) assert(fast.read(13)==slow.read(13));
+        }
+    }
+    cia::original=saved;
+}
+
 static void serialTests() {
     bool saved=cia::original;
     for (bool original : {false,true}) {
@@ -111,6 +148,7 @@ static void serialTests() {
 }
 
 int main() {
+    batchTests();
     serialTests();
     clockTests();
     // Count serial completions over three byte periods with one

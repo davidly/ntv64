@@ -2971,6 +2971,25 @@ static void ntscSpriteWrapTests() {
     puts("NTSC sprite wrap passed: 73728 collision samples matched x64sc");
 }
 
+// A DMA halt leaves unshifted sprite bits. The reload clears them wherever
+// other register or RAM writes happen to divide the scanline.
+static void spriteReloadTests() {
+    for (int sprite=0;sprite<8;++sprite) {
+        prepare();
+        vic::capture=true;
+        int reload=((int(vic::spriteStart)*8-4+16*sprite)%vic::lineDots)+12;
+        reload%=vic::lineDots;
+        for (int split=std::max(1,reload-2);split<=reload+1;++split) {
+            vic::pipe={};
+            vic::dma={};
+            vic::pipe.shift[sprite].bits=0x700000;
+            vic::paint(100,split);
+            vic::paint(100,vic::lineDots);
+            assert(!vic::pipe.shift[sprite].bits);
+        }
+    }
+}
+
 int main() {
     cellRendering();
     frameBoundaryTests();
@@ -3168,7 +3187,9 @@ int main() {
     drive::rom=nullptr;
     puts("PAL raster passed: all scroll offsets, DEN latch, reads, writes, IRQ and CIA time");
 
+    spriteReloadTests();
     selectVic("6567R8");
+    spriteReloadTests();
     collisionIRQTests();
     ntscReuseTests();
     ntscWrapDMATests();

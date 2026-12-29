@@ -134,6 +134,8 @@ static uint8_t readByte(uint16_t a,unsigned cycles,unsigned remaining) {
 #ifdef TEST_6502
     return memory[a]; // Flat 64K address space for standalone CPU vectors.
 #endif
+    // Most accesses are to RAM below BASIC without a cartridge.
+    if (a<0xa000 && a>=2 && cart::mode==cart::Off) return memory[a];
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a<0x8000 || (a>=0xa000 && a<0xd000)))
         return vic::floatingBus(cycles);
     if (a>=0xde00 && a<0xe000 && banking::io() &&
@@ -234,12 +236,11 @@ static void set_byte(uint16_t a,uint8_t v,unsigned cycles) {
     }
     if (cart::mode==cart::Ultimax && a>=0x1000 && (a&0xf000)!=0xd000) return;
     if ((a&0xf000)!=0xd000 || !banking::io()) {
-        // Zero page and the stack page can hold bitmap or glyph data.
-        // Skip the common low-RAM stores when all display bases are higher.
-        if ((a&0xc000)==vic::bank() && (a>=0x200 || reu::active ||
-            !vic::screenBase() || !(memory[0xd018] & (memory[0xd011]&32 ? 8 : 14))))
+        // Draw up to the beam only if this store can change the picture.
+        auto& cell=banking::ram(a);
+        if (cell!=v && (a&0xc000)==vic::bank() && vic::displayed(a&0x3fff))
             vic::beforeAccess(cycles);
-        banking::ram(a)=v;
+        cell=v;
         return;
     }
     if (a>=0xdf00 && reu::enabled) return reu::write(a&31,v);

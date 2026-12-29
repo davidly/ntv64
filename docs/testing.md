@@ -56,6 +56,25 @@ The first vector run downloads about 1.1 GiB to
 directory and enable the vector tests. You can combine `--games` with
 `--opcodes` or `--cache PATH`.
 
+### Game hashes
+
+`python3 tests/hashes.py` plays every PRG, D64 and CRT in `games/extras`
+headlessly for 1,500 frames with scripted joystick input. It compares
+hashes of the video frames, memory and sound with `tests/hashes.txt`.
+Programs run in PAL and NTSC, disks with the host loader and the 1541 ROM.
+A mismatch names the part that changed. It also fails on a crash or timeout
+and lists programs that reach READY or jam the CPU. The `--games` and
+`--all` suites include this check.
+
+* Pass files or directories to test your own collection. Unknown games are
+  reported as new and do not fail the run. The reference is keyed by file
+  contents and stores no game data.
+* After reviewing an intended change, record it with `--update`. Use
+  `--reference PATH` to keep a private collection's results elsewhere.
+* A matching hash shows that behavior is unchanged, not that it is correct.
+  Look at a new game before relying on its reference.
+* Use `--no-sound` if another compiler or CPU rounds the filter differently.
+
 ### Endurance tests
 
 The short clock and audio checks run in `--ci`. For longer sessions use

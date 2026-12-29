@@ -313,6 +313,9 @@ void diskTransfer(bool save) {
     unsigned end=base;
     for (size_t i=2;i<bytes.size();++i,++end) {
         auto& ram=banking::ram(end);
+        // The ROM stores through the CPU, so color RAM loads take effect.
+        // Keep the byte in RAM too for programs loaded beneath the I/O area.
+        if (!verify && (end&0xfc00)==0xd800 && banking::io()) memory[end]=bytes[i]&15;
         if (!verify) ram=bytes[i];
         else if (ram!=bytes[i]) st=16;
     }
@@ -419,6 +422,7 @@ static void reset(bool warmDrive=false) {
     memcpy(memory+0xe000,kernalRom,sizeof kernalRom);
     memory[0x91]=255;
     memory[0xdc01]=255; // no physical keys held during ROM keyboard scan
+    memory[0xd419]=memory[0xd41a]=255; // no paddles or second fire button
     cia::mainsPhase=0;
     const char *cable=std::getenv("NTV64_CIA_CABLE");
     cia::serialCable=cable && !strcmp(cable,"1");

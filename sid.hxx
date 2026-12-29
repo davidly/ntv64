@@ -250,6 +250,11 @@ private:
     } voice[3];
     unsigned fraction=0;
     float low=0,band=0,g=0,k=1,dc=0;
+    // The 6581 mixer idles away from ground, so writes to the volume
+    // register alone make sound. Programs play 4-bit samples this way.
+    // Three voice offsets less the mixer's own, from reSID's 6581 model,
+    // in the units of a 12-bit wave times an 8-bit envelope.
+    static constexpr float idle=3*0x800*0xff-0xfff*0xff/18;
 
 public:
     void write(int address,uint8_t value) {
@@ -318,18 +323,38 @@ public:
         return ((control&128) && (control&0x70)) || ((control&32) && (control&0x50));
     }
 
+    // Clocks until this accumulator's MSB next rises, the only event
+    // that can synchronize the following voice.
+    unsigned untilRise(int i) const {
+        auto r=reg+7*i;
+        unsigned freq=r[0]+(r[1]<<8);
+        if (!freq || (r[4]&8)) return ~0u;
+        unsigned distance=(0x800000-voice[i].phase)&0xffffff;
+        if (!distance) distance=0x1000000;
+        return (distance+freq-1)/freq;
+    }
+
     void advance(unsigned cycles) {
-        bool independent=cycles>=2;
+        bool coupled=false;
+        unsigned synced=0;
         for (int i=0;i<3;++i) {
             int c=reg[i*7+4];
-            if ((c&2) || feedback(c)) independent=false;
+            if (c&2) synced|=1<<i;
+            if (feedback(c)) coupled=true;
         }
-        // No intermediate output is observed between samples or writes.
-        if (independent) {
-            for (int i=0;i<3;++i) voice[i].independentClocks(reg+7*i,cycles);
-            return;
-        }
-        while (cycles--) {
+        while (cycles) {
+            // No intermediate output is observed between samples or writes.
+            // Run the voices separately up to the clock before a sync.
+            unsigned quiet=coupled ? 0 : cycles;
+            if (!coupled)
+                for (int i=0;i<3;++i)
+                    if (synced&(1<<i)) quiet=std::min(quiet,untilRise((i+2)%3)-1);
+            if (quiet>=2) {
+                for (int i=0;i<3;++i) voice[i].independentClocks(reg+7*i,quiet);
+                cycles-=quiet;
+                continue;
+            }
+            --cycles;
             bool rise[3];
             for (int i=0;i<3;++i) rise[i]=voice[i].step(reg+i*7);
             // An oscillator being synchronized cannot propagate its own
@@ -359,7 +384,7 @@ public:
     }
 
     int16_t output() {
-        float dry=0,input=0;
+        float dry=idle,input=0;
         for (int i=0;i<3;++i) {
             auto r=reg+i*7;
             if (!(r[4]&0xf0)) continue;
@@ -372,11 +397,16 @@ public:
         float bp=band+g*hp,lp=low+g*bp;
         band=2*bp-band;
         low=2*lp-low;
+        // A silent filter decays into subnormal floats, which many FPUs
+        // handle far more slowly. These levels are inaudible.
+        if (std::fabs(band)<1e-9f) band=0;
+        if (std::fabs(low)<1e-9f) low=0;
         if (reg[24]&16) dry+=lp;
         if (reg[24]&32) dry+=bp;
         if (reg[24]&64) dry+=hp;
         float out=dry*(reg[24]&15)/1200.f;
         dc+=.002f*(out-dc);
+        if (std::fabs(dc)<1e-9f) dc=0;
         return int16_t(std::clamp(out-dc,-32767.f,32767.f));
     }
 };

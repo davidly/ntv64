@@ -276,6 +276,14 @@ inline const uint8_t *source(unsigned offset) {
     return memory+addr;
 }
 inline int screenBase() { return (memory[0xd018]>>4)*1024; }
+// Can the renderer still read this bank-relative byte? Sprite pointers and
+// data are fetched on their own clocks. Other stores need no beam catch-up.
+inline bool displayed(unsigned offset) {
+    if (offset-unsigned(screenBase())<1024) return true;
+    unsigned size=memory[0xd011]&32 ? 8192 : 2048;
+    unsigned base=(memory[0xd018]&(size==8192 ? 8 : 14))*1024;
+    return offset-base<size || offset==0x3fff || offset==0x39ff;
+}
 inline const uint8_t *font() { return source((memory[0xd018]&14)*1024); }
 
 // Low nibble is the palette index. Bit 4 marks foreground for sprite
@@ -556,7 +564,8 @@ struct Pipeline {
             bit=std::min(8,bit+stop-x);
             x=stop;
         }
-        if (display && !(v&64) && !(h&16) && end-x>=8) {
+        // Invalid ECM combinations stay on the pixel path.
+        if (display && (!(v&64) || (!(v&32) && !(h&16))) && end-x>=8) {
             int origin=left+(h&7);
             int first=std::max({1,skipped,(x-origin+7)/8});
             int last=std::min({fetched,(end-origin)/8,(left+311-origin)/8});
@@ -566,12 +575,25 @@ struct Pipeline {
                     ++x;
                 }
                 if (!closed && !vertical) {
+                    auto reg=memory+0xd000;
+                    bool bitmap=v&32,multi=h&16;
                     for (int i=first;i<last;++i) {
                         auto c=cells[i-skipped];
-                        int fg=foreground|((v&32) ? c.code>>4 : c.ink);
-                        int bg=(v&32) ? c.code&15 : memory[0xd021]&15;
+                        unsigned bits=graphics[i];
+                        if (multi && (bitmap || (c.ink&8))) {
+                            // Four double-width dots, as in decode().
+                            uint8_t colors[4]={uint8_t(reg[0x21]&15)};
+                            colors[1]=bitmap ? c.code>>4 : reg[0x22]&15;
+                            colors[2]=foreground|(bitmap ? c.code&15 : reg[0x23]&15);
+                            colors[3]=foreground|(bitmap ? c.ink : c.ink&7);
+                            for (int shift=6;shift>=0;shift-=2,x+=2)
+                                out[x]=out[x+1]=colors[(bits>>shift)&3];
+                            continue;
+                        }
+                        int fg=foreground|(bitmap ? c.code>>4 : c.ink);
+                        int bg=bitmap ? c.code&15 : reg[v&64 ? 0x21+(c.code>>6) : 0x21]&15;
                         for (int b=0;b<8;++b)
-                            out[x++]=(graphics[i]&(128>>b)) ? fg : bg;
+                            out[x++]=(bits&(128>>b)) ? fg : bg;
                     }
                     // A later mode switch can observe the final cell's state.
                     current=last-1;
@@ -619,14 +641,20 @@ inline void paint(unsigned line,int limit) {
     }
     // Replay DMA in beam order. The CPU may already have fetched the
     // next line, but each byte enters the shifter on its own half-clock.
+    const uint8_t incoming=dma.lineData(line+1).visible;
+    bool busy=incoming!=0;
+    for (auto& sh:pipe.shift) busy|=sh.armed || sh.remaining || sh.bits;
+    if (!busy) return;
     auto reg=memory+0xd000;
     uint8_t occupied[520]{};
     for (int i=0;i<8;++i) {
         int mask=1<<i;
         auto& sh=pipe.shift[i];
         auto& data=dma.lineData(i<3 ? line+1 : line);
-        bool next=dma.lineData(line+1).visible&mask;
-        if (!next && !sh.armed && !sh.remaining) continue;
+        bool next=incoming&mask;
+        // Bits left by a DMA halt must survive until the reload clears them,
+        // even if a register or RAM write starts a new span in between.
+        if (!next && !sh.armed && !sh.remaining && !sh.bits) continue;
         int raw=reg[2*i]+((reg[0x10]&mask)?256:0);
         // The 6567R8 compares X=384..391 twice. A DMA halt can
         // suppress the first comparison but leave the second available.

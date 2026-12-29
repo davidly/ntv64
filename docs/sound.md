@@ -31,7 +31,12 @@ Bus decay is not modeled. OSC3 and ENV3 advance to the CPU read cycle. The
 6581 model includes saw MSB feedback, noise tap writeback and temporary
 OSC3 retention after waveform deselection. The analog filter, combined
 waveform levels and discharge times are approximate. Analog chip
-variation and volume-register sample playback are outside this model.
+variation is outside this model.
+
+Writes to the volume register alone produce sound, as on a 6581 whose
+mixer does not idle at zero. Programs use this to play 4-bit samples for
+speech and drums. The offset comes from reSID's 6581 model. Expect the
+same side effect as the hardware, a click when the volume changes abruptly.
 
 The pulse comparator takes one clock to reach the output. A rising
 edge on accumulator bit 19 advances the noise register two clocks later.

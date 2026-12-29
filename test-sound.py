@@ -27,13 +27,17 @@ for app in ['ntv64', 'monitor/monitor']:
         # SDL2-compat can convert our mono stream to two identical channels.
         if samples[::2]==samples[1::2]:
             samples = samples[::2]
-        # Locate four bursts separated by at least 40 ms of quiet.
+        # Locate bursts separated by at least 40 ms of quiet. Setting and
+        # clearing the volume register clicks before and after four notes.
         active = [i for i,x in enumerate(samples) if abs(x)>300]
         breaks = [i for i in range(1,len(active)) if active[i]-active[i-1]>1920]
-        assert len(breaks)==3, (app, len(breaks)+1, 'bursts')
+        bursts = [(active[a],active[b-1]) for a,b in zip([0]+breaks, breaks+[len(active)])]
+        assert len(bursts)==6, (app, len(bursts), 'bursts')
+        for start,end in (bursts[0],bursts[-1]):
+            assert end-start<4800, (app,'long volume click')
+        assert samples[bursts[0][0]]>0>samples[bursts[-1][0]], (app,'click direction')
         rates = []
-        for a,b in zip([0]+breaks, breaks+[len(active)]):
-            start,end = active[a],active[b-1]
+        for start,end in bursts[1:-1]:
             assert end-start>12000, (app,'short burst')
             section = samples[start+2400:start+12000]
             rates.append(5*sum(x<0<=y for x,y in zip(section,section[1:])))
